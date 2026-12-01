@@ -571,22 +571,68 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
   return Array.from(bySerial.values());
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function normalizeClockParts(h, m, s = 0) {
+  return `${pad2(Number(h))}:${pad2(Number(m))}:${pad2(Number(s) || 0)}`;
+}
+
+/** Format an absolute instant as Asia/Colombo wall clock (device / HR timezone). */
+function formatColomboWall(dateObj) {
+  if (Number.isNaN(dateObj.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(dateObj);
+  const get = (type) => parts.find((p) => p.type === type)?.value;
+  const hour = get('hour') === '24' ? '00' : get('hour');
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    time: `${hour}:${get('minute')}:${get('second')}`,
+  };
+}
+
+/**
+ * Prefer literal date/time from the device string so the office PC timezone
+ * cannot shift punches away from what the fingerprint panel shows.
+ */
 function mapEvent(ev) {
   const employeeNo = String(ev.employeeNoString || ev.employeeNo || ev.empNo || '').trim();
-  const timeRaw = ev.time || ev.dateTime || ev.eventTime;
+  const timeRaw = String(ev.time || ev.dateTime || ev.eventTime || '').trim();
   if (!employeeNo || !timeRaw) return null;
 
-  let d;
-  if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(String(timeRaw).trim()) && ev.date) {
-    d = new Date(`${String(ev.date).slice(0, 10)}T${String(timeRaw).trim()}`);
-  } else {
-    d = new Date(timeRaw);
-  }
-  if (Number.isNaN(d.getTime())) return null;
+  let date = null;
+  let time = null;
 
-  const pad = (n) => String(n).padStart(2, '0');
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  // 2024-11-28T08:30:15(+05:30|Z)? or "2024-11-28 08:30:15"
+  let m = timeRaw.match(
+    /^(\d{4}-\d{2}-\d{2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/,
+  );
+  if (m) {
+    date = m[1];
+    time = normalizeClockParts(m[2], m[3], m[4] || 0);
+  } else if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(timeRaw) && ev.date) {
+    date = String(ev.date).slice(0, 10);
+    const tm = timeRaw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    time = normalizeClockParts(tm[1], tm[2], tm[3] || 0);
+  } else {
+    // Absolute ISO / other — convert to Colombo wall (not PC local).
+    const wall = formatColomboWall(new Date(timeRaw));
+    if (!wall) return null;
+    date = wall.date;
+    time = wall.time;
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !time) return null;
+
   return {
     empNo: employeeNo,
     employeeNo,
@@ -594,7 +640,8 @@ function mapEvent(ev) {
     time,
     clockTime: time,
     serialNo: ev.serialNo != null ? Number(ev.serialNo) : null,
-    eventTime: d.toISOString(),
+    // Keep ISO for logs only; HR punch clock uses `date` + `time` above.
+    eventTime: `${date}T${time}+05:30`,
   };
 }
 

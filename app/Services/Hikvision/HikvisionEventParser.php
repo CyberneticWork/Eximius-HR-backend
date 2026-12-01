@@ -241,11 +241,13 @@ class HikvisionEventParser
 
     private function parseEventAt(mixed $raw): ?Carbon
     {
+        $tz = config('app.timezone', 'Asia/Colombo');
+
         if ($raw instanceof Carbon) {
-            return $raw;
+            return $raw->copy()->timezone($tz);
         }
         if ($raw instanceof \DateTimeInterface) {
-            return Carbon::instance(\DateTime::createFromInterface($raw));
+            return Carbon::instance(\DateTime::createFromInterface($raw))->timezone($tz);
         }
         if ($raw === null || $raw === '') {
             return null;
@@ -255,7 +257,13 @@ class HikvisionEventParser
             return null;
         }
         try {
-            return Carbon::parse($s);
+            // Absolute timestamps (Z / offset) → convert to app TZ.
+            if (preg_match('/(?:Z|[+-]\d{2}:?\d{2})$/i', $s)) {
+                return Carbon::parse($s)->timezone($tz);
+            }
+
+            // Naive device wall clock — treat as Asia/Colombo, not server/PC TZ.
+            return Carbon::parse($s, $tz);
         } catch (\Throwable) {
             return null;
         }

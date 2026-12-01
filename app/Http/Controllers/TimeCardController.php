@@ -338,7 +338,13 @@ class TimeCardController extends Controller
             $status = $this->resolveInStatus($request->date, $storeTime, $shift);
         }
 
-        $fingerprintClock = now();
+        // Store the device punch instant — not server receive time — so UI
+        // "Fingerprint Clock" matches the fingerprint panel / IN-OUT time.
+        try {
+            $fingerprintClock = Carbon::parse($request->date.' '.$storeTime);
+        } catch (\Throwable) {
+            $fingerprintClock = now();
+        }
 
         $needsApproval = in_array($status, ['Late Coming', 'Early OUT'], true);
 

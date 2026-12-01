@@ -189,8 +189,20 @@ class RelandExcelImportService
         if (is_numeric($raw) && (float) $raw > 20000) {
             return ExcelDate::excelToDateTimeObject((float) $raw)->format('Y-m-d');
         }
+        $s = trim((string) $raw);
+        // Prefer day/month/year (common on Reland / fingerprint exports in LK).
+        foreach (['d/m/Y', 'd-m-Y', 'd.m.Y', 'Y-m-d', 'Y/m/d'] as $fmt) {
+            try {
+                $dt = Carbon::createFromFormat($fmt, $s);
+                if ($dt !== false) {
+                    return $dt->format('Y-m-d');
+                }
+            } catch (\Throwable) {
+                // try next
+            }
+        }
         try {
-            return Carbon::parse((string) $raw)->format('Y-m-d');
+            return Carbon::parse($s, config('app.timezone', 'Asia/Colombo'))->format('Y-m-d');
         } catch (\Throwable) {
             return null;
         }
@@ -205,8 +217,12 @@ class RelandExcelImportService
             $seconds = (int) round((float) $raw * 24 * 60 * 60);
             return sprintf('%02d:%02d:%02d', intdiv($seconds, 3600) % 24, intdiv($seconds % 3600, 60), $seconds % 60);
         }
+        $s = trim((string) $raw);
+        if (preg_match('/^(\d{1,2}):(\d{2})(?::(\d{2}))?/', $s, $m)) {
+            return sprintf('%02d:%02d:%02d', (int) $m[1], (int) $m[2], (int) ($m[3] ?? 0));
+        }
         try {
-            return Carbon::parse((string) $raw)->format('H:i:s');
+            return Carbon::parse($s, config('app.timezone', 'Asia/Colombo'))->format('H:i:s');
         } catch (\Throwable) {
             return null;
         }
