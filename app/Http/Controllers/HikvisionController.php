@@ -122,10 +122,15 @@ class HikvisionController extends Controller
             'from_date' => 'nullable|date',
             'to_date' => 'nullable|date',
             'lookback_minutes' => 'nullable|integer|min:30|max:43200',
+            'replace' => 'nullable|boolean',
         ]);
 
+        // Replace mode only makes sense for an explicit date range.
+        $replace = $request->boolean('replace')
+            && isset($validated['from_date'], $validated['to_date']);
+
         if ($this->isapiClient->shouldUseCloudBridge($device)) {
-            return $this->queueBridgeSync($device, $validated, $request);
+            return $this->queueBridgeSync($device, $validated, $request, $replace);
         }
 
         $from = isset($validated['from_date'])
@@ -135,7 +140,7 @@ class HikvisionController extends Controller
             ? \Carbon\Carbon::parse($validated['to_date'])->endOfDay()
             : now();
 
-        $result = $this->attendanceService->syncDevice($device, $from, $to);
+        $result = $this->attendanceService->syncDevice($device, $from, $to, $replace);
 
         if (!($result['ok'] ?? false)) {
             $message = $result['message']
@@ -181,10 +186,22 @@ class HikvisionController extends Controller
                 $table->timestamp('agent_last_seen_at')->nullable();
             });
         }
+
+        if (Schema::hasTable('hikvision_sync_requests')) {
+            foreach ([
+                'replace_existing' => fn ($table) => $table->boolean('replace_existing')->default(false),
+                'replaced' => fn ($table) => $table->unsignedInteger('replaced')->default(0),
+                'protected_cards' => fn ($table) => $table->unsignedInteger('protected_cards')->default(0),
+            ] as $column => $add) {
+                if (!Schema::hasColumn('hikvision_sync_requests', $column)) {
+                    Schema::table('hikvision_sync_requests', fn ($table) => $add($table));
+                }
+            }
+        }
     }
 
     /** Cloud HR cannot reach the device, so the office bridge picks this range up on its next poll. */
-    private function queueBridgeSync(HikvisionDevice $device, array $validated, Request $request)
+    private function queueBridgeSync(HikvisionDevice $device, array $validated, Request $request, bool $replace = false)
     {
         $this->ensureSyncRequestTables();
         if (!Schema::hasTable('hikvision_sync_requests')) {
@@ -209,23 +226,26 @@ class HikvisionController extends Controller
             ->whereIn('status', ['pending', 'running'])
             ->whereDate('from_date', $from)
             ->whereDate('to_date', $to)
+            ->where('replace_existing', $replace)
             ->first()
             ?? HikvisionSyncRequest::create([
                 'device_id' => $device->id,
                 'from_date' => $from->toDateString(),
                 'to_date' => $to->toDateString(),
                 'status' => 'pending',
+                'replace_existing' => $replace,
                 'requested_by' => optional($request->user())->id,
             ]);
 
         $range = $from->toDateString() === $to->toDateString()
             ? $from->toDateString()
             : $from->toDateString().' to '.$to->toDateString();
+        $mode = $replace ? 'Replace-with-device-times sync' : 'Sync';
 
         return response()->json([
             'message' => $device->agentOnline()
-                ? "Sync for {$range} sent to the office PC. It starts within about a minute."
-                : "Sync for {$range} is queued, but the office PC has not checked in recently. Make sure the fingerprint bridge PC is on — it will run as soon as it connects.",
+                ? "{$mode} for {$range} sent to the office PC. It starts within about a minute."
+                : "{$mode} for {$range} is queued, but the office PC has not checked in recently. Make sure the fingerprint bridge PC is on — it will run as soon as it connects.",
             'data' => [
                 'queued' => true,
                 'mode' => 'cloud-bridge',
@@ -283,7 +303,7 @@ class HikvisionController extends Controller
             ->where('status', 'pending')
             ->orderBy('id')
             ->limit(3)
-            ->get(['id', 'from_date', 'to_date']);
+            ->get(['id', 'from_date', 'to_date', 'replace_existing']);
 
         return response()->json(['data' => $pending]);
     }
@@ -303,6 +323,8 @@ class HikvisionController extends Controller
             'device_punches' => 'nullable|integer|min:0',
             'imported' => 'nullable|integer|min:0',
             'skipped' => 'nullable|integer|min:0',
+            'replaced' => 'nullable|integer|min:0',
+            'protected_cards' => 'nullable|integer|min:0',
             'message' => 'nullable|string|max:2000',
             'errors' => 'nullable|array|max:50',
             'errors.*' => 'string|max:500',

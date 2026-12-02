@@ -3,11 +3,17 @@
 namespace App\Services\Hikvision;
 
 use App\Http\Controllers\TimeCardController;
+use App\Models\employee;
 use App\Models\HikvisionDevice;
 use App\Models\HikvisionEventLog;
+use App\Models\over_time;
+use App\Models\time_card;
+use App\Models\time_card_audit;
+use App\Services\TimeCardAuditService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class HikvisionAttendanceService
 {
@@ -17,7 +23,11 @@ class HikvisionAttendanceService
     ) {
     }
 
-    public function syncDevice(HikvisionDevice $device, ?Carbon $from = null, ?Carbon $to = null): array
+    /**
+     * @param bool $replace When true, device-sourced time cards for every employee/day the device
+     *                      returned are replaced by the device's times (manual/approved cards are kept).
+     */
+    public function syncDevice(HikvisionDevice $device, ?Carbon $from = null, ?Carbon $to = null, bool $replace = false): array
     {
         if (!$device->is_active) {
             return ['ok' => false, 'imported' => 0, 'skipped' => 0, 'errors' => ['Device is inactive']];
@@ -53,16 +63,27 @@ class HikvisionAttendanceService
 
         $imported = 0;
         $skipped = 0;
-        $errors = [];
+        $rejects = [];
         $maxSerial = (int) ($device->last_serial_no ?? 0);
 
+        $parsedList = [];
         foreach ($pull['events'] as $rawEvent) {
             $parsed = $this->parser->parseAccessEvent($rawEvent);
             if (!$parsed) {
                 $skipped++;
                 continue;
             }
+            $parsedList[] = $parsed;
+        }
+        // Chronological order keeps IN/OUT pairing correct (device returns one list per event type).
+        $parsedList = $this->sortChronologically($parsedList);
 
+        $replaceStats = ['replaced' => 0, 'protected' => 0, 'logs_cleared' => 0];
+        if ($replace && $parsedList) {
+            $replaceStats = $this->replaceDevicePunches($device, $parsedList);
+        }
+
+        foreach ($parsedList as $parsed) {
             $outcome = $this->processPunch($device, $parsed, 'sync');
 
             if ($outcome['status'] === 'imported') {
@@ -70,7 +91,7 @@ class HikvisionAttendanceService
             } elseif ($outcome['status'] === 'duplicate') {
                 $skipped++;
             } else {
-                $errors[] = $outcome['message'] ?? 'Unknown error';
+                $this->noteReject($rejects, $outcome['message'] ?? 'Unknown error', $parsed);
                 $skipped++;
             }
 
@@ -79,12 +100,22 @@ class HikvisionAttendanceService
             }
         }
 
+        $errors = $this->summarizeRejects($rejects);
+
         $rawCount = (int) ($pull['raw_events'] ?? count($pull['events']));
+        $replaceNote = $replace
+            ? " Replaced {$replaceStats['replaced']} existing device time card(s)"
+                . ($replaceStats['protected'] > 0 ? ", kept {$replaceStats['protected']} edited/approved card(s)" : '')
+                . '.'
+            : '';
         $msg = $rawCount === 0
             ? 'Device connected, but no events in range. Put thumb again, wait 2–3 seconds, then Sync now.'
             : ($imported > 0
-                ? "Synced {$imported} new punch(es) ({$skipped} already imported)."
-                : "Found {$rawCount} event(s) on device — all already in Time Card. Put a new thumb, then Sync again.");
+                ? "Synced {$imported} new punch(es) ({$skipped} already imported or rejected).{$replaceNote}"
+                : "Found {$rawCount} event(s) on device — none were new.{$replaceNote}");
+        if ($errors) {
+            $msg .= ' Some punches were rejected — see details.';
+        }
 
         $device->update([
             'last_sync_at' => now(),
@@ -102,6 +133,8 @@ class HikvisionAttendanceService
             'imported' => $imported,
             'skipped' => $skipped,
             'raw_events' => $rawCount,
+            'replaced' => $replaceStats['replaced'],
+            'protected' => $replaceStats['protected'],
             'errors' => array_slice($errors, 0, 10),
             'message' => $msg,
         ];
@@ -127,21 +160,27 @@ class HikvisionAttendanceService
 
         $events = $this->parser->parseWebhookPayload($request);
 
-        return $this->importParsedEvents($device, $events, 'bridge');
+        // Replace mode is only used by an explicit date-range sync from the HR app.
+        // The bridge sends every punch of a day in one request so a day is never purged twice.
+        $replace = $request->boolean('replace');
+
+        return $this->importParsedEvents($device, $events, 'bridge', $replace);
     }
 
-    private function importParsedEvents(HikvisionDevice $device, array $events, string $source): array
+    private function importParsedEvents(HikvisionDevice $device, array $events, string $source, bool $replace = false): array
     {
         $imported = 0;
         $skipped = 0;
-        $errors = [];
+        $rejects = [];
+
+        $events = $this->sortChronologically($events);
+
+        $replaceStats = ['replaced' => 0, 'protected' => 0, 'logs_cleared' => 0];
+        if ($replace && $events) {
+            $replaceStats = $this->replaceDevicePunches($device, $events);
+        }
 
         foreach ($events as $parsed) {
-            if (!$parsed) {
-                $skipped++;
-                continue;
-            }
-
             $outcome = $this->processPunch($device, $parsed, $source);
 
             if ($outcome['status'] === 'imported') {
@@ -149,12 +188,12 @@ class HikvisionAttendanceService
             } else {
                 $skipped++;
                 if ($outcome['status'] === 'error' && !empty($outcome['message'])) {
-                    $errors[] = $outcome['message'].' (device ID '.($parsed['employee_no'] ?? '?').')';
+                    $this->noteReject($rejects, (string) $outcome['message'], $parsed);
                 }
             }
         }
 
-        $errors = array_values(array_unique($errors));
+        $errors = $this->summarizeRejects($rejects);
         $device->update([
             'last_event_at' => $imported > 0 ? now() : $device->last_event_at,
             'last_error' => empty($errors) ? null : implode('; ', array_slice($errors, 0, 3)),
@@ -163,8 +202,178 @@ class HikvisionAttendanceService
         return [
             'imported' => $imported,
             'skipped' => $skipped,
+            'replaced' => $replaceStats['replaced'],
+            'protected' => $replaceStats['protected'],
             'errors' => array_slice($errors, 0, 50),
         ];
+    }
+
+    /** Oldest first, so IN/OUT pairing follows the real order of the punches. */
+    private function sortChronologically(array $events): array
+    {
+        $events = array_values(array_filter($events));
+        $ts = static fn (array $e): int => $e['event_at'] instanceof Carbon
+            ? $e['event_at']->getTimestamp()
+            : (int) strtotime((string) $e['event_at']);
+
+        usort($events, static function (array $a, array $b) use ($ts): int {
+            return [$ts($a), (int) ($a['serial_no'] ?? 0)] <=> [$ts($b), (int) ($b['serial_no'] ?? 0)];
+        });
+
+        return $events;
+    }
+
+    /** Group rejected punches by reason so the user sees WHY days are missing (e.g. no roster, unknown employee). */
+    private function noteReject(array &$rejects, string $reason, array $parsed): void
+    {
+        $reason = trim($reason) !== '' ? trim($reason) : 'Attendance rejected';
+        $rejects[$reason][] = 'ID ' . ($parsed['employee_no'] ?? '?') . ' on ' . ($parsed['date'] ?? '?');
+    }
+
+    /** @return string[] */
+    private function summarizeRejects(array $rejects): array
+    {
+        $lines = [];
+        foreach ($rejects as $reason => $items) {
+            $unique = array_values(array_unique($items));
+            $sample = implode(', ', array_slice($unique, 0, 6));
+            $more = count($unique) > 6 ? ' …' : '';
+            $lines[] = mb_substr("{$reason} — " . count($items) . " punch(es), e.g. {$sample}{$more}", 0, 480);
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Replace mode: for every employee/day present in the device data, remove the time cards that
+     * the fingerprint device created before (and their event logs), so the device times are imported fresh.
+     *
+     * Kept untouched: manual / Excel / mobile entries, cards that were edited, adjusted, approved or
+     * rejected by a person, and cards whose overtime is already approved.
+     * Days the device has no data for are never touched.
+     *
+     * @return array{replaced:int,protected:int,logs_cleared:int}
+     */
+    public function replaceDevicePunches(HikvisionDevice $device, array $parsedEvents): array
+    {
+        $groups = [];
+        foreach ($parsedEvents as $p) {
+            if (!$p || empty($p['employee_no']) || empty($p['date'])) {
+                continue;
+            }
+            $groups[$p['employee_no'] . '|' . $p['date']] = [(string) $p['employee_no'], (string) $p['date']];
+        }
+
+        $replaced = 0;
+        $protected = 0;
+        $logsCleared = 0;
+        $hasSource = Schema::hasColumn('time_cards', 'entry_source');
+
+        foreach ($groups as [$empNo, $date]) {
+            $protectedIds = [];
+            $employee = $this->resolveEmployee($empNo);
+
+            if ($employee) {
+                // Cards this device created (entry_source) plus cards referenced by this device's event logs.
+                $loggedIds = HikvisionEventLog::where('device_id', $device->id)
+                    ->where('employee_no', $empNo)
+                    ->whereDate('event_time', $date)
+                    ->whereNotNull('time_card_id')
+                    ->pluck('time_card_id')
+                    ->all();
+
+                $cards = time_card::where('employee_id', $employee->id)
+                    ->where('date', $date)
+                    ->where(function ($q) use ($hasSource, $loggedIds) {
+                        if ($hasSource) {
+                            $q->where('entry_source', 'device');
+                        }
+                        if ($loggedIds) {
+                            $hasSource ? $q->orWhereIn('id', $loggedIds) : $q->whereIn('id', $loggedIds);
+                        }
+                        if (!$hasSource && !$loggedIds) {
+                            $q->whereRaw('1 = 0');
+                        }
+                    })
+                    ->get();
+
+                foreach ($cards as $card) {
+                    if ($this->isProtectedCard($card)) {
+                        $protectedIds[] = $card->id;
+                        $protected++;
+                        continue;
+                    }
+
+                    TimeCardAuditService::log(
+                        $card,
+                        'deleted',
+                        'Replaced by fingerprint device re-sync',
+                        TimeCardAuditService::snapshot($card),
+                        null,
+                        'device'
+                    );
+                    over_time::where('time_cards_id', $card->id)
+                        ->whereNull('deleted_at')
+                        ->update(['deleted_at' => now()]);
+                    $card->delete();
+                    $replaced++;
+                }
+            }
+
+            // Clear this day's logs (keep logs of protected cards) so the same punches can be imported again.
+            $logs = HikvisionEventLog::where('device_id', $device->id)
+                ->where('employee_no', $empNo)
+                ->whereDate('event_time', $date);
+            if ($protectedIds) {
+                $logs->where(function ($q) use ($protectedIds) {
+                    $q->whereNull('time_card_id')->orWhereNotIn('time_card_id', $protectedIds);
+                });
+            }
+            $logsCleared += (int) $logs->delete();
+        }
+
+        return ['replaced' => $replaced, 'protected' => $protected, 'logs_cleared' => $logsCleared];
+    }
+
+    private function isProtectedCard(time_card $card): bool
+    {
+        if (Schema::hasTable('time_card_audits')
+            && time_card_audit::where('time_card_id', $card->id)
+                ->whereIn('action', ['updated', 'adjusted', 'approved', 'rejected'])
+                ->exists()
+        ) {
+            return true;
+        }
+
+        return over_time::where('time_cards_id', $card->id)
+            ->whereNull('deleted_at')
+            ->whereNotNull('status')
+            ->where('status', '!=', 'pending')
+            ->exists();
+    }
+
+    /** Same matching rules as TimeCardController::attendance (device IDs may be zero-padded). */
+    private function resolveEmployee(string $rawEmpNo): ?employee
+    {
+        $rawEmpNo = trim($rawEmpNo);
+        if ($rawEmpNo === '') {
+            return null;
+        }
+
+        $employee = employee::where('attendance_employee_no', $rawEmpNo)->first();
+
+        if (!$employee && ctype_digit($rawEmpNo)) {
+            $unpadded = ltrim($rawEmpNo, '0');
+            if ($unpadded !== '') {
+                $employee = employee::whereRaw("TRIM(LEADING '0' FROM TRIM(attendance_employee_no)) = ?", [$unpadded])->first();
+            }
+        }
+
+        if (!$employee && ctype_digit($rawEmpNo)) {
+            $employee = employee::find((int) $rawEmpNo);
+        }
+
+        return $employee;
     }
 
     public function processPunch(HikvisionDevice $device, array $parsed, string $source): array

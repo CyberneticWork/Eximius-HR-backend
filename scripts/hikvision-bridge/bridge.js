@@ -521,7 +521,7 @@ function deviceBase() {
   return String(process.env.HIKVISION_DEVICE_BASE || `${scheme}://${DEVICE_IP}:${port}`).replace(/\/$/, '');
 }
 
-async function fetchDeviceEvents(from, to, maxPages = 20) {
+async function fetchDeviceEvents(from, to, maxPages = 300) {
   const url = `${deviceBase()}/ISAPI/AccessControl/AcsEvent?format=json`;
   const queries = [
     { major: 5, minor: 38 },
@@ -564,11 +564,22 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
       }
       const num = Number(acs.numOfMatches || rows.length || 0);
       const total = Number(acs.totalMatches || 0);
-      if (!rows.length || position + num >= total || acs.responseStatusStrg === 'NO MATCH') break;
-      position += num;
+      const status = String(acs.responseStatusStrg || '').toUpperCase();
+      if (!rows.length || status === 'NO MATCH') break;
+      // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that
+      // (stopping there is what made later punches / dates go missing).
+      const hasMore = status === 'MORE' || (total > 0 && position + num < total);
+      if (!hasMore) break;
+      position += Math.max(num, 1);
     }
   }
-  return Array.from(bySerial.values());
+  // Each event type is fetched separately; merge into real chronological order so IN/OUT pairing is right.
+  return Array.from(bySerial.values()).sort((a, b) => {
+    const ta = String(a.time || a.dateTime || '');
+    const tb = String(b.time || b.dateTime || '');
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    return Number(a.serialNo || 0) - Number(b.serialNo || 0);
+  });
 }
 
 function pad2(n) {
@@ -645,10 +656,10 @@ function mapEvent(ev) {
   };
 }
 
-async function postToCloud(punches) {
+async function postToCloud(punches, replace = false) {
   await refreshCloudPunchesUrl();
   if (!CLOUD_PUNCHES_URL) throw new Error('CLOUD_PUNCHES_URL missing');
-  const body = JSON.stringify({ punches });
+  const body = JSON.stringify(replace ? { punches, replace: true } : { punches });
   const headers = { 'Content-Type': 'application/json' };
   if (SECRET) headers['X-Hikvision-Secret'] = SECRET;
 
@@ -705,7 +716,7 @@ async function deviceReady() {
 }
 
 /** Posts events not in postedKeys (all events when force) in chunks; the HR server also skips duplicates. */
-async function postEvents(rawEvents, postedKeys, force = false) {
+async function postEvents(rawEvents, postedKeys, force = false, replace = false) {
   const punches = [];
   for (const ev of rawEvents) {
     const mapped = mapEvent(ev);
@@ -714,18 +725,51 @@ async function postEvents(rawEvents, postedKeys, force = false) {
     if (!force && postedKeys.has(key)) continue;
     punches.push({ ...mapped, _key: key });
   }
+  // Oldest first so HR pairs IN/OUT in the order people really punched.
+  punches.sort((a, b) =>
+    a.date !== b.date
+      ? (a.date < b.date ? -1 : 1)
+      : a.time !== b.time
+        ? (a.time < b.time ? -1 : 1)
+        : Number(a.serialNo || 0) - Number(b.serialNo || 0),
+  );
 
-  const summary = { raw: rawEvents.length, sent: punches.length, imported: 0, skipped: 0, errors: [], sample: '' };
+  const summary = {
+    raw: rawEvents.length,
+    sent: punches.length,
+    imported: 0,
+    skipped: 0,
+    replaced: 0,
+    protectedCards: 0,
+    errors: [],
+    sample: '',
+  };
   summary.sample = punches
     .slice(0, 3)
     .map((p) => `${p.employeeNo} ${p.date} ${p.time}`)
     .join(' | ');
-  for (let i = 0; i < punches.length; i += 200) {
-    const chunk = punches.slice(i, i + 200);
-    const result = await postToCloud(chunk.map(({ _key, ...p }) => p));
+
+  // Replace mode: HR purges an employee's old device punches for each day it receives, so a day must
+  // always arrive in ONE request (never split into chunks) or the second chunk would purge the first.
+  const batches = [];
+  if (replace) {
+    const byDate = new Map();
+    for (const p of punches) {
+      if (!byDate.has(p.date)) byDate.set(p.date, []);
+      byDate.get(p.date).push(p);
+    }
+    for (const date of Array.from(byDate.keys()).sort()) batches.push(byDate.get(date));
+  } else {
+    for (let i = 0; i < punches.length; i += 200) batches.push(punches.slice(i, i + 200));
+  }
+
+  for (const chunk of batches) {
+    const result = await postToCloud(chunk.map(({ _key, ...p }) => p), replace);
     for (const p of chunk) postedKeys.add(p._key);
     summary.imported += Number(result?.imported || 0);
     summary.skipped += Number(result?.skipped || 0);
+    summary.replaced += Number(result?.replaced || 0);
+    summary.protectedCards += Number(result?.protected || 0);
     summary.errors.push(...(Array.isArray(result?.errors) ? result.errors : []));
   }
   return summary;
@@ -763,23 +807,52 @@ function ymd(d) {
  * Day-by-day sync of [fromDay, toDay] (local dates). force = resend even if already posted.
  * Returns totals + server messages, or null when the device cannot be reached.
  */
-async function syncDays(fromDay, toDay, label, force) {
+async function syncDays(fromDay, toDay, label, force, replace = false) {
   assertConfigured();
   if (!(await deviceReady())) return null;
 
   const postedKeys = new Set(loadState().postedKeys || []);
-  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0 };
+  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0, replaced: 0, protectedCards: 0 };
   const errors = new Set();
   let day = new Date(fromDay.getFullYear(), fromDay.getMonth(), fromDay.getDate());
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
+
+  if (replace) {
+    // 1) Read the WHOLE range from the device first. Nothing in HR is touched if the device has no data.
+    const all = new Map();
+    while (day <= last) {
+      const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+      const events = await fetchDeviceEvents(day, next, 300);
+      console.log(`[bridge] ${label} read ${ymd(day)}: ${events.length} device punch(es)`);
+      for (const ev of events) {
+        all.set(`${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`, ev);
+      }
+      day = next;
+    }
+    const rawAll = Array.from(all.values());
+    if (!rawAll.length) {
+      console.log(`[bridge] ${label}: device returned no punches for ${ymd(fromDay)} → ${ymd(toDay)} — nothing replaced.`);
+      return { ...totals, errors: [], noDeviceData: true };
+    }
+    // 2) Replace in HR: one request per day (HR removes that employee/day's old device punches, then imports these).
+    const r = await postEvents(rawAll, postedKeys, true, true);
+    r.errors.forEach((e) => errors.add(e));
+    for (const k of Object.keys(totals)) totals[k] += r[k] || 0;
+    console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} REPLACE done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, replaced ${totals.replaced}, kept (edited/approved) ${totals.protectedCards}, skipped ${totals.skipped}`);
+    if (errors.size) {
+      console.log(`[bridge] ${label} server messages: ${Array.from(errors).slice(0, 10).join('; ')}`);
+    }
+    return { ...totals, errors: Array.from(errors) };
+  }
+
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const r = await postEvents(await fetchDeviceEvents(day, next, 200), postedKeys, force);
+    const r = await postEvents(await fetchDeviceEvents(day, next, 300), postedKeys, force);
     if (r.raw || force) {
       console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}`);
     }
     r.errors.forEach((e) => errors.add(e));
-    for (const k of Object.keys(totals)) totals[k] += r[k];
+    for (const k of Object.keys(totals)) totals[k] += r[k] || 0;
     if (!force) {
       saveState({ lastSyncAt: loadState().lastSyncAt, postedKeys: Array.from(postedKeys).slice(-5000) });
     }
@@ -826,13 +899,23 @@ async function runQueuedSyncs() {
     try {
       const fromDay = parseDay(String(job.from_date).slice(0, 10));
       const toDay = parseDay(String(job.to_date).slice(0, 10));
-      console.log(`[bridge] HR app requested sync ${ymd(fromDay)} → ${ymd(toDay)} (request #${job.id})`);
+      const replace = job.replace_existing === true || job.replace_existing === 1 || job.replace_existing === '1';
+      console.log(
+        `[bridge] HR app requested ${replace ? 'REPLACE ' : ''}sync ${ymd(fromDay)} → ${ymd(toDay)} (request #${job.id})`,
+      );
       await report({ status: 'running' });
-      const r = await syncDays(fromDay, toDay, `App sync #${job.id}`, true);
+      const r = await syncDays(fromDay, toDay, `App sync #${job.id}`, true, replace);
       if (!r) {
         await report({
           status: 'failed',
           message: `The office PC could not connect to the fingerprint device at ${DEVICE_IP}:${DEVICE_PORT}.`,
+        });
+        continue;
+      }
+      if (r.noDeviceData) {
+        await report({
+          status: 'failed',
+          message: 'The device returned no punches for this date range, so nothing was replaced in HR.',
         });
         continue;
       }
@@ -841,7 +924,11 @@ async function runQueuedSyncs() {
         device_punches: r.sent,
         imported: r.imported,
         skipped: r.skipped,
-        message: `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected.`,
+        replaced: r.replaced,
+        protected_cards: r.protectedCards,
+        message: replace
+          ? `Device punches ${r.sent}: ${r.imported} imported, ${r.replaced} old device time card(s) replaced, ${r.protectedCards} edited/approved card(s) kept, ${r.skipped} skipped/rejected.`
+          : `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected.`,
         errors: r.errors.slice(0, 50).map((e) => String(e).slice(0, 500)),
       });
     } catch (e) {
@@ -929,9 +1016,14 @@ async function main() {
     const [a, b] = backfillArg.split(':');
     const fromDay = parseDay(a);
     const toDay = b ? parseDay(b) : fromDay;
-    console.log(`[bridge] Backfill ${ymd(fromDay)} → ${ymd(toDay)} (sends every device punch; HR skips ones it already has)`);
-    const ok = await syncDays(fromDay, toDay, 'Backfill', true);
-    process.exit(ok ? 0 : 1);
+    const replaceFlag = process.argv.includes('--replace');
+    console.log(
+      replaceFlag
+        ? `[bridge] Backfill ${ymd(fromDay)} → ${ymd(toDay)} REPLACE mode (device times replace HR's device punches for days the device has)`
+        : `[bridge] Backfill ${ymd(fromDay)} → ${ymd(toDay)} (sends every device punch; HR skips ones it already has)`,
+    );
+    const res = await syncDays(fromDay, toDay, 'Backfill', true, replaceFlag);
+    process.exit(res && !res.noDeviceData ? 0 : 1);
   }
 
   if (reportArg) {

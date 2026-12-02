@@ -129,7 +129,8 @@ class HikvisionIsapiClient
 
         foreach ($queries as $q) {
             $position = 0;
-            for ($page = 0; $page < 20; $page++) {
+            // 30 rows per page; 300 pages = 9,000 events per event type (was 600 — long ranges lost later dates).
+            for ($page = 0; $page < 300; $page++) {
                 $result = $this->fetchAccessEvents(
                     $device,
                     $startTime,
@@ -161,7 +162,13 @@ class HikvisionIsapiClient
 
                 $num = (int) ($result['num_of_matches'] ?? count($rows));
                 $total = (int) ($result['total_matches'] ?? 0);
-                if (!$rows || ($result['response_status'] ?? '') === 'NO MATCH' || ($position + $num) >= $total) {
+                $status = strtoupper((string) ($result['response_status'] ?? ''));
+                if (!$rows || $status === 'NO MATCH') {
+                    break;
+                }
+                // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that.
+                $hasMore = $status === 'MORE' || ($total > 0 && ($position + $num) < $total);
+                if (!$hasMore) {
                     break;
                 }
                 $position += max($num, 1);

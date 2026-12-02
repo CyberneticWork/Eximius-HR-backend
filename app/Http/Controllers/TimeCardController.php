@@ -280,8 +280,16 @@ class TimeCardController extends Controller
             ], 409);
         }
 
+        // Previous card BEFORE this punch (not the newest card overall) so back-filled or re-synced
+        // older days still get the right IN/OUT even when newer days already exist.
         $lastCard = time_card::where('employee_id', $employee->id)
             ->whereNull('deleted_at')
+            ->where(function ($q) use ($request, $storeTime) {
+                $q->where('date', '<', $request->date)
+                    ->orWhere(function ($same) use ($request, $storeTime) {
+                        $same->where('date', $request->date)->where('time', '<=', $storeTime);
+                    });
+            })
             ->orderBy('date', 'desc')
             ->orderBy('time', 'desc')
             ->first();
