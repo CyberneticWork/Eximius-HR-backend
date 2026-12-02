@@ -280,20 +280,6 @@ class TimeCardController extends Controller
             ], 409);
         }
 
-        // Previous card BEFORE this punch (not the newest card overall) so back-filled or re-synced
-        // older days still get the right IN/OUT even when newer days already exist.
-        $lastCard = time_card::where('employee_id', $employee->id)
-            ->whereNull('deleted_at')
-            ->where(function ($q) use ($request, $storeTime) {
-                $q->where('date', '<', $request->date)
-                    ->orWhere(function ($same) use ($request, $storeTime) {
-                        $same->where('date', $request->date)->where('time', '<=', $storeTime);
-                    });
-            })
-            ->orderBy('date', 'desc')
-            ->orderBy('time', 'desc')
-            ->first();
-
         $entryType = 1;
         $status = 'IN';
         $working_hours = null;
@@ -301,9 +287,28 @@ class TimeCardController extends Controller
         $pairedInCard = null;
 
         $openIn = $this->findPairedInCard($employee, $request->date, $storeTime, $shift);
-        $treatAsOut = $openIn && (
-            CompanyProcessSettings::usesShiftRoster($employee)
-            || ($lastCard && in_array($lastCard->status, ['IN', 'Late Coming'], true))
+        if ($openIn && $this->inCardAlreadyClosed($employee, $openIn)) {
+            $openIn = null;
+        }
+
+        // A later punch on the same day closes that day's IN.
+        // A punch on a later date closes the previous IN only for an overnight shift
+        // (e.g. 18:06 IN, next morning 06:10 OUT). A normal day shift must NOT do this:
+        // it was marking the morning punch OUT and the evening punch IN (08:09 OUT, 18:06 IN).
+        $closeShift = $shift;
+        if ($openIn && $openIn->date !== $request->date) {
+            [, $inDayShift] = $this->resolveRosterAndShift($employee, (string) $openIn->date);
+            if ($inDayShift) {
+                $closeShift = $inDayShift;
+            }
+        }
+        $treatAsOut = $openIn && $this->shouldCloseAsOut(
+            (string) $openIn->date,
+            (string) $openIn->time,
+            (string) $request->date,
+            $storeTime,
+            $closeShift->start_time ?? null,
+            $closeShift->end_time ?? null
         );
 
         if ($treatAsOut) {
@@ -602,6 +607,67 @@ class TimeCardController extends Controller
         return $this->rosterResolver->primary($employee, $date);
     }
 
+    /**
+     * True when this punch should be stored as OUT against $openIn.
+     * Same-day: any later punch closes the earlier IN.
+     * Next day: only an overnight shift (end time <= start time), and only while the punch
+     * is still inside that shift's morning end. A day shift always starts fresh in the morning.
+     */
+    private function shouldCloseAsOut(
+        string $openInDate,
+        string $openInTime,
+        string $punchDate,
+        string $punchTime,
+        ?string $shiftStart,
+        ?string $shiftEnd
+    ): bool {
+        if ($openInDate > $punchDate) {
+            return false;
+        }
+        if ($openInDate === $punchDate) {
+            return $openInTime < $punchTime;
+        }
+        if (!$shiftStart || !$shiftEnd) {
+            return false;
+        }
+
+        try {
+            $overnight = Carbon::parse($shiftEnd)->lte(Carbon::parse($shiftStart));
+        } catch (\Throwable) {
+            return false;
+        }
+        if (!$overnight) {
+            return false;
+        }
+
+        $punch = Carbon::parse($punchDate . ' ' . $punchTime);
+        $inAt = Carbon::parse($openInDate . ' ' . $openInTime);
+        if ($punch->lte($inAt) || $inAt->floatDiffInHours($punch) > 20) {
+            return false;
+        }
+
+        $shiftEndAt = Carbon::parse($punchDate . ' ' . $shiftEnd);
+
+        return $punch->lte($shiftEndAt->copy()->addHours(3));
+    }
+
+    /** The IN already has an OUT/Early OUT after it, so a new punch must not close it again. */
+    private function inCardAlreadyClosed(employee $employee, time_card $inCard): bool
+    {
+        return time_card::where('employee_id', $employee->id)
+            ->whereIn('status', ['OUT', 'Early OUT'])
+            ->whereNull('deleted_at')
+            ->where(function ($q) use ($inCard) {
+                $q->where('actual_date', $inCard->date)
+                    ->orWhere(function ($same) use ($inCard) {
+                        $same->whereNull('actual_date')
+                            ->where('date', $inCard->date)
+                            ->where('time', '>', $inCard->time);
+                    });
+            })
+            ->exists();
+    }
+
     private function findPairedInCard(employee $employee, string $date, string $storeTime, ?shifts $shift): ?time_card
     {
         if ($shift && CompanyProcessSettings::usesShiftRoster($employee)) {
@@ -657,17 +723,30 @@ class TimeCardController extends Controller
             ->whereIn('status', ['IN', 'Late Coming'])
             ->where('time', '<', $storeTime)
             ->orderBy('time', 'desc')
-                ->first();
-        if ($sameDay) {
-            return $sameDay;
+            ->limit(5)
+            ->get();
+        foreach ($sameDay as $card) {
+            if (!$this->inCardAlreadyClosed($employee, $card)) {
+                return $card;
+            }
         }
 
-        return time_card::where('employee_id', $employee->id)
+        $earlier = time_card::where('employee_id', $employee->id)
             ->whereIn('status', ['IN', 'Late Coming'])
             ->where('date', '<', $date)
+            ->where('date', '>=', Carbon::parse($date)->subDays(2)->toDateString())
             ->orderBy('date', 'desc')
             ->orderBy('time', 'desc')
-                ->first();
+            ->limit(5)
+            ->get();
+
+        foreach ($earlier as $card) {
+            if (!$this->inCardAlreadyClosed($employee, $card)) {
+                return $card;
+            }
+        }
+
+        return null;
         }
 
     private function computeWorkingHours(employee $employee, Carbon $inDateTime, Carbon $outDateTime, ?shifts $shift): float
