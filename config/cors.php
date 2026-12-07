@@ -13,6 +13,8 @@ return [
         '#^https://apibdchrnew\.cyberneticde\.site$#i',
         '#^https://hilburn\.cyberneticde\.site$#i',
         '#^https://apihilburn\.cyberneticde\.site$#i',
+        '#^https://([a-z0-9-]+\.)*insourceit\.cc$#i',
+        '#^https://apihilburn\.insourceit\.cc$#i',
         '#^https://jcfood\.cyberneticde\.site$#i',
         '#^https://apijcfood\.cyberneticde\.site$#i',
         '#^https://sunfohr\.cyberneticde\.site$#i',

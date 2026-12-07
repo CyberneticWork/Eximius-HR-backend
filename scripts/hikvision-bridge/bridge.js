@@ -139,6 +139,7 @@ const HR_APIS = {
   'apibdchrnew.cyberneticde.site': 'https://apibdchrnew.cyberneticde.site',
   'hilburn.cyberneticde.site': 'https://apihilburn.cyberneticde.site',
   'apihilburn.cyberneticde.site': 'https://apihilburn.cyberneticde.site',
+  'apihilburn.insourceit.cc': 'https://apihilburn.insourceit.cc',
 };
 
 function localIpv4s() {
@@ -183,11 +184,12 @@ function usesIndexPhp(urlStr) {
 
 function isCyberneticHost(urlStr) {
   try {
-    return new URL(String(urlStr).includes('://') ? urlStr : `https://${urlStr}`)
-      .hostname.toLowerCase()
-      .endsWith('cyberneticde.site');
+    const host = new URL(String(urlStr).includes('://') ? urlStr : `https://${urlStr}`)
+      .hostname.toLowerCase();
+    // insourceit.cc serves Laravel only through /index.php, same as cyberneticde.site.
+    return host.endsWith('cyberneticde.site') || host.endsWith('insourceit.cc');
   } catch {
-    return /cyberneticde\.site/i.test(String(urlStr || ''));
+    return /cyberneticde\.site|insourceit\.cc/i.test(String(urlStr || ''));
   }
 }
 
