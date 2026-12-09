@@ -253,6 +253,63 @@ class HikvisionAttendanceSyncTest extends TestCase
         $again->assertJsonPath('data.matched', 1);
     }
 
+    public function test_digit_match_does_not_include_ids_that_only_start_with_the_number(): void
+    {
+        $employee = $this->seedEmployee();
+        $employee->attendance_employee_no = '6';
+        $employee->save();
+        $orgId = $employee->organization_assignment_id;
+        $typeId = $employee->employment_type_id;
+        $other = employee::create([
+            'title' => 'Ms',
+            'attendance_employee_no' => '6A',
+            'epf' => 'EPF6A',
+            'nic' => '600100100V',
+            'dob' => '1991-01-01',
+            'gender' => 'female',
+            'name_with_initials' => 'B. Silva',
+            'full_name' => 'Bima Silva',
+            'is_active' => true,
+            'employment_type_id' => $typeId,
+            'organization_assignment_id' => $orgId,
+        ]);
+        $device = $this->makeDevice();
+        foreach (['0006', '6A', '6-2'] as $index => $number) {
+            HikvisionEventLog::create([
+                'device_id' => $device->id,
+                'serial_no' => $index + 1,
+                'employee_no' => $number,
+                'event_time' => '2026-12-02 08:0'.$index.':00',
+                'source' => 'sync',
+                'status' => 'unrostered',
+                'message' => 'No roster assigned for this employee on this date',
+            ]);
+        }
+
+        $list = $this->actingAs($this->hrUser())->getJson('/api/hikvision/unrostered?employee_id='.$employee->id);
+        $list->assertOk();
+        $list->assertJsonPath('total_punches', 1);
+        $list->assertJsonPath('data.0.employee_no', '0006');
+        $list->assertJsonPath('data.0.employee_name', 'Amal Perera');
+
+        $all = $this->actingAs($this->hrUser())->getJson('/api/hikvision/unrostered');
+        $all->assertOk();
+        $names = [];
+        foreach ($all->json('data') as $row) {
+            $names[$row['employee_no']] = $row['employee_name'];
+        }
+        $this->assertSame('Amal Perera', $names['0006']);
+        $this->assertSame('Bima Silva', $names['6A']);
+        $this->assertNull($names['6-2']);
+        $this->assertSame($other->id, collect($all->json('data'))->firstWhere('employee_no', '6A')['employee_id']);
+
+        $again = $this->actingAs($this->hrUser())->postJson('/api/hikvision/unrostered/reprocess', [
+            'employee_id' => $employee->id,
+        ]);
+        $again->assertOk();
+        $again->assertJsonPath('data.matched', 1);
+    }
+
     public function test_nearby_imported_punch_clears_the_unrostered_review_row(): void
     {
         $employee = $this->seedEmployee();

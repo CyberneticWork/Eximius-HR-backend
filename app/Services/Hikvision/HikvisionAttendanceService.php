@@ -825,13 +825,16 @@ class HikvisionAttendanceService
         return $query;
     }
 
-    /** Device IDs are often zero-padded ("0006") while HR stores "6". */
+    /** Device IDs are often zero-padded ("0006") while HR stores "6". Only all-digit ids match. */
     private function constrainEmployeeNo($query, string $column, string $hrNo): void
     {
         $query->where(function ($inner) use ($column, $hrNo) {
             $inner->where($column, $hrNo);
             if (ctype_digit($hrNo) && ltrim($hrNo, '0') !== '') {
-                $inner->orWhereRaw($this->integerCast($column).' = ?', [(int) $hrNo]);
+                $inner->orWhere(function ($same) use ($column, $hrNo) {
+                    $same->whereRaw($this->digitsOnlySql($column))
+                        ->whereRaw($this->integerCast($column).' = ?', [(int) $hrNo]);
+                });
             }
         });
     }
@@ -858,16 +861,25 @@ class HikvisionAttendanceService
             $query->whereIn('attendance_employee_no', $numbers);
             if ($numeric) {
                 $placeholders = implode(',', array_fill(0, count($numeric), '?'));
-                $query->orWhereRaw($this->integerCast('attendance_employee_no')." IN ({$placeholders})", $numeric);
+                $query->orWhere(function ($same) use ($placeholders, $numeric) {
+                    $same->whereRaw($this->digitsOnlySql('attendance_employee_no'))
+                        ->whereRaw($this->integerCast('attendance_employee_no')." IN ({$placeholders})", $numeric);
+                });
             }
         })->get();
 
         $indexed = collect();
+        $byBare = [];
         foreach ($employees as $employee) {
-            $indexed->put((string) $employee->attendance_employee_no, $employee);
-            $bare = ltrim((string) $employee->attendance_employee_no, '0');
-            if ($bare !== '' && ctype_digit((string) $employee->attendance_employee_no)) {
-                $indexed->put($bare, $employee);
+            $number = trim((string) $employee->attendance_employee_no);
+            $indexed->put($number, $employee);
+            if (ctype_digit($number) && ltrim($number, '0') !== '') {
+                $byBare[ltrim($number, '0')][] = $employee;
+            }
+        }
+        foreach ($byBare as $bare => $group) {
+            if (count($group) === 1) {
+                $indexed->put($bare, $group[0]);
             }
         }
 
@@ -894,5 +906,15 @@ class HikvisionAttendanceService
         return Schema::getConnection()->getDriverName() === 'mysql'
             ? 'CAST('.$column.' AS UNSIGNED)'
             : 'CAST('.$column.' AS INTEGER)';
+    }
+
+    /** True only when every character is a digit, so CAST cannot treat "6A" as 6. */
+    private function digitsOnlySql(string $column): string
+    {
+        if (Schema::getConnection()->getDriverName() === 'mysql') {
+            return $column." REGEXP '^[0-9]+$'";
+        }
+
+        return $column." != '' AND ".$column." NOT GLOB '*[^0-9]*'";
     }
 }
