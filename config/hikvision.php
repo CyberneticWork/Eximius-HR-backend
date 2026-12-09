@@ -42,5 +42,12 @@ return [
         ['major' => 0, 'minor' => 0],
     ],
 
+    /*
+    | Safety ceiling for AcsEvent paging. This is not a month cap: hitting it
+    | fails the sync instead of returning a short range as success.
+    | 20000 pages × 30 rows is far beyond one month of attendance.
+    */
+    'acs_safety_pages' => (int) env('HIKVISION_ACS_SAFETY_PAGES', 20000),
+
     'http_host_id' => (int) env('HIKVISION_HTTP_HOST_ID', 1),
 ];
