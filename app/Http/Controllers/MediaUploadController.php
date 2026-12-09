@@ -36,7 +36,11 @@ class MediaUploadController extends Controller
 
         $image = $this->firebase->fetchByPublicUrl($url);
         if (!$image) {
-            return redirect()->away($url);
+            // Direct Firebase links often 402/CORS in the browser when billing/rules block
+            // public reads — return a clear API error instead of a useless redirect.
+            return response()->json([
+                'message' => 'Could not retrieve this Firebase file via the service account. Check that GCP billing is active and the object exists.',
+            ], 502);
         }
 
         return response($image['body'], 200)

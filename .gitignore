@@ -18,6 +18,8 @@
 /public/storage
 /storage/*.key
 /storage/app/firebase-service-account.json
+/storage/app/firebase/
+/storage/app/_fb_*.php
 /storage/certs
 /storage/pail
 /vendor
