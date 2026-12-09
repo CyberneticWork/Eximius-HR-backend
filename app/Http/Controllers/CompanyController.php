@@ -110,7 +110,7 @@ class CompanyController extends Controller
         return $company ? $this->brandingPayload($company) : null;
     }
 
-    /** Public image for login branding (works for Google Drive and local files). */
+    /** Public image for login branding (works for Google Drive, Firebase, and local files). */
     public function publicLogo($id)
     {
         $company = company::find($id);
@@ -120,6 +120,18 @@ class CompanyController extends Controller
 
         if ($this->driveLogos->isDriveValue($company->logo_url)) {
             $image = $this->driveLogos->fetchImage($company->logo_url);
+            if ($image) {
+                return response($image['body'], 200)
+                    ->header('Content-Type', $image['type'])
+                    ->header('Cache-Control', 'public, max-age=3600');
+            }
+            abort(404);
+        }
+
+        // Firebase public token URLs can return 402 in the browser — stream via service account.
+        if ($this->firebase->isOurFirebaseUrl($company->logo_url)
+            || str_contains($company->logo_url, 'firebasestorage.googleapis.com')) {
+            $image = $this->firebase->fetchByPublicUrl($company->logo_url);
             if ($image) {
                 return response($image['body'], 200)
                     ->header('Content-Type', $image['type'])
@@ -526,6 +538,14 @@ class CompanyController extends Controller
             return null;
         }
 
-        return $this->driveLogos->displayUrl($company->logo_url) ?: $company->logo_url;
+        // Always expose the API proxy URL so logos load even when Firebase public links 402.
+        $base = rtrim(\App\Models\HikvisionDevice::publicApiBase(), '/');
+        if (preg_match('#/index\.php$#i', $base) || str_contains(strtolower($base), 'insourceit.cc') || str_contains(strtolower($base), 'cyberneticde.site')) {
+            $origin = preg_replace('#/index\.php$#i', '', $base);
+
+            return $origin.'/index.php?__lr=/api/public/company-logo/'.$company->id;
+        }
+
+        return $base.'/api/public/company-logo/'.$company->id;
     }
 }

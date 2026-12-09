@@ -94,6 +94,83 @@ class FirebaseStorageService
         return $this->serviceAccount();
     }
 
+    /**
+     * Download an object via the service account (bypasses public token / 402 browser failures).
+     *
+     * @return array{body:string,type:string}|null
+     */
+    public function fetchByPublicUrl(string $url): ?array
+    {
+        if (!$this->isConfigured()) {
+            return null;
+        }
+
+        $object = $this->objectPathFromUrl($url);
+        if ($object === null) {
+            return null;
+        }
+
+        try {
+            $bucket = $this->bucket();
+            $response = $this->http()
+                ->timeout(60)
+                ->withToken($this->accessToken())
+                ->get(
+                    'https://storage.googleapis.com/storage/v1/b/'
+                    . rawurlencode($bucket)
+                    . '/o/'
+                    . rawurlencode($object)
+                    . '?alt=media'
+                );
+
+            if (!$response->successful()) {
+                return null;
+            }
+
+            $type = $response->header('Content-Type') ?: 'application/octet-stream';
+
+            return [
+                'body' => $response->body(),
+                'type' => $type,
+            ];
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public function isOurFirebaseUrl(string $url): bool
+    {
+        $value = strtolower(trim($url));
+        $bucket = strtolower($this->bucket());
+        if ($value === '' || $bucket === '') {
+            return false;
+        }
+
+        return str_contains($value, 'firebasestorage.googleapis.com')
+            && (str_contains($value, $bucket) || str_contains($value, strtolower(rawurlencode($this->bucket()))));
+    }
+
+    private function objectPathFromUrl(string $url): ?string
+    {
+        $value = trim($url);
+        if ($value === '') {
+            return null;
+        }
+
+        // https://firebasestorage.googleapis.com/v0/b/{bucket}/o/{encodedObject}?alt=media&token=...
+        if (preg_match('#/o/([^?]+)#', $value, $m)) {
+            $object = rawurldecode($m[1]);
+            $bucket = $this->bucket();
+            if ($bucket !== '' && !str_contains(strtolower($value), strtolower($bucket))) {
+                return null;
+            }
+
+            return $object;
+        }
+
+        return null;
+    }
+
     private function bucket(): string
     {
         return trim((string) config('services.firebase.storage_bucket'), " \t\n\r\0\x0B\"'");
