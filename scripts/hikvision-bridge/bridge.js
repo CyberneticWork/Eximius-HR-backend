@@ -160,6 +160,10 @@ const HR_APIS = {
   'apihilburn.cyberneticde.site': HILBURN_API_ORIGIN,
   'hilburn.insourceit.cc': HILBURN_API_ORIGIN,
   'apihilburn.insourceit.cc': HILBURN_API_ORIGIN,
+  // Eximius / ExiHR
+  'exihr.insourceit.cc': 'https://apiexihr.insourceit.cc',
+  'apiexihr.insourceit.cc': 'https://apiexihr.insourceit.cc',
+  'eximius.insourceit.cc': 'https://apiexihr.insourceit.cc',
 };
 
 function localIpv4s() {
