@@ -5,7 +5,7 @@
   "description": "On-site bridge: polls Hikvision fingerprint device and posts punches to Sohan HR",
   "main": "bridge.js",
   "scripts": {
-    "start": "node bridge.js",
+    "start": "node init && node bridge.js",
     "once": "node bridge.js --once",
     "test": "node --test acs-event-pages.test.js"
   }
