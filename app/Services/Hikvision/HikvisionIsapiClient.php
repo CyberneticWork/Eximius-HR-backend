@@ -66,10 +66,13 @@ class HikvisionIsapiClient
         int $maxResults = 30,
         ?int $major = null,
         ?int $minor = null,
+        ?string $searchId = null,
     ): array {
         $payload = [
             'AcsEventCond' => [
-                'searchID' => 'hr-sync-' . $device->id . '-' . $major . '-' . $minor . '-' . time() . '-' . $position,
+                // Same id for every page of this search. A new id each page makes some
+                // firmware ignore searchResultPosition and repeat the first page.
+                'searchID' => $searchId ?: ('hr-sync-' . $device->id . '-' . $major . '-' . $minor),
                 'searchResultPosition' => $position,
                 'maxResults' => $maxResults,
                 'major' => $major ?? (int) config('hikvision.access_major_code', 5),
@@ -122,56 +125,119 @@ class HikvisionIsapiClient
 
         $startTime = $this->isoLocal($from);
         $endTime = $this->isoLocal($to->copy()->addMinutes(15));
+        $pageSize = 30;
+        // High ceiling only. Reaching it while the device still says MORE fails the read.
+        $safetyPages = max(1, (int) config('hikvision.acs_safety_pages', 20000));
 
         $events = [];
         $seen = [];
-        $errors = [];
+        $hardErrors = [];
+        $unsupportedErrors = [];
+        $incomplete = false;
+        $anyCompleted = false;
 
         foreach ($queries as $q) {
+            $major = (int) $q['major'];
+            $minor = (int) $q['minor'];
             $position = 0;
-            // 30 rows per page; 300 pages = 9,000 events per event type (was 600 — long ranges lost later dates).
-            for ($page = 0; $page < 300; $page++) {
+            $searchId = $this->acsSearchId($device, $major, $minor, $startTime, $endTime);
+            $querySeen = [];
+            $gotRows = false;
+            $done = false;
+            $queryIncomplete = false;
+            $queryError = null;
+
+            for ($page = 0; $page < $safetyPages; $page++) {
                 $result = $this->fetchAccessEvents(
                     $device,
                     $startTime,
                     $endTime,
                     $position,
-                    30,
-                    (int) $q['major'],
-                    (int) $q['minor']
+                    $pageSize,
+                    $major,
+                    $minor,
+                    $searchId
                 );
 
                 if (!$result['ok']) {
-                    $errors[] = $result['message'] ?? 'AcsEvent query failed';
+                    $queryError = $result['message'] ?? 'AcsEvent query failed';
+                    if ($gotRows) {
+                        $queryIncomplete = true;
+                        $queryError = "AcsEvent major={$major} minor={$minor} stopped at position {$position}: {$queryError}";
+                    }
                     break;
                 }
 
                 $rows = $result['events'] ?? [];
+                $added = 0;
                 foreach ($rows as $ev) {
                     if (!is_array($ev)) {
                         continue;
                     }
                     $key = ($ev['serialNo'] ?? 'x') . '|' . ($ev['time'] ?? $ev['dateTime'] ?? '') . '|'
                         . ($ev['employeeNoString'] ?? $ev['employeeNo'] ?? '');
-                    if (isset($seen[$key])) {
+                    if (isset($querySeen[$key])) {
                         continue;
                     }
-                    $seen[$key] = true;
-                    $events[] = $ev;
+                    $querySeen[$key] = true;
+                    $added++;
+                    if (!isset($seen[$key])) {
+                        $seen[$key] = true;
+                        $events[] = $ev;
+                    }
+                }
+                if ($rows) {
+                    $gotRows = true;
                 }
 
-                $num = (int) ($result['num_of_matches'] ?? count($rows));
+                $num = (int) ($result['num_of_matches'] ?? 0);
+                if ($num <= 0) {
+                    $num = count($rows);
+                }
                 $total = (int) ($result['total_matches'] ?? 0);
                 $status = strtoupper((string) ($result['response_status'] ?? ''));
-                if (!$rows || $status === 'NO MATCH') {
+
+                if ($status === 'NO MATCH' || !$rows) {
+                    if ($status === 'MORE') {
+                        $queryIncomplete = true;
+                        $queryError = "AcsEvent major={$major} minor={$minor} returned MORE with no rows at position {$position}";
+                    } else {
+                        $done = true;
+                    }
                     break;
                 }
-                // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that.
+
+                if ($added === 0) {
+                    $queryIncomplete = true;
+                    $queryError = "AcsEvent major={$major} minor={$minor} repeated events at position {$position}; the rest of the range was not read";
+                    break;
+                }
+
+                // Some firmwares report totalMatches = 0 and only say "MORE".
                 $hasMore = $status === 'MORE' || ($total > 0 && ($position + $num) < $total);
                 if (!$hasMore) {
+                    $done = true;
                     break;
                 }
+
                 $position += max($num, 1);
+
+                if ($page === $safetyPages - 1) {
+                    $queryIncomplete = true;
+                    $queryError = "AcsEvent major={$major} minor={$minor} still had more events after {$safetyPages} pages. The date range was not fully read.";
+                }
+            }
+
+            if ($queryIncomplete) {
+                $incomplete = true;
+                if ($queryError) {
+                    $hardErrors[] = $queryError;
+                }
+            } elseif ($done) {
+                $anyCompleted = true;
+            } elseif ($queryError) {
+                // First page failed (this minor is not on the device). Not a truncated range.
+                $unsupportedErrors[] = $queryError;
             }
         }
 
@@ -181,13 +247,37 @@ class HikvisionIsapiClient
             return $ta <=> $tb;
         });
 
+        if (!$anyCompleted && !$incomplete) {
+            $incomplete = true;
+        }
+
+        $errors = $incomplete ? ($hardErrors ?: $unsupportedErrors) : [];
+        if ($incomplete && !$errors) {
+            $errors = ['Device did not return attendance events'];
+        }
+        $errors = array_values(array_unique($errors));
+
+        if ($incomplete) {
+            Log::warning('Hikvision AcsEvent read incomplete', [
+                'device_id' => $device->id,
+                'from' => $startTime,
+                'to' => $endTime,
+                'errors' => $errors,
+                'events' => count($events),
+            ]);
+        }
+
         return [
-            'ok' => true,
+            'ok' => !$incomplete,
+            'incomplete' => $incomplete,
             'mode' => 'lan',
             'lan_mode' => true,
             'events' => $events,
             'raw_events' => count($events),
-            'errors' => array_values(array_unique($errors)),
+            'errors' => $errors,
+            'message' => $incomplete
+                ? ($errors[0] ?? 'The fingerprint device did not return the full date range.')
+                : null,
         ];
     }
 
@@ -301,6 +391,12 @@ class HikvisionIsapiClient
             'raw_events' => 0,
             'errors' => [],
         ];
+    }
+
+    /** Stable for every page of one search, unique per search attempt. */
+    private function acsSearchId(HikvisionDevice $device, int $major, int $minor, string $startTime, string $endTime): string
+    {
+        return substr(sha1($device->id.'|'.$major.'|'.$minor.'|'.$startTime.'|'.$endTime.'|'.uniqid('', true)), 0, 32);
     }
 
     /** Hikvision event windows need timezone offset (e.g. +05:30). */

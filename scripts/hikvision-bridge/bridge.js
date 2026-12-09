@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
+const { fetchAllAcsEvents, DEFAULT_SAFETY_PAGES } = require('./acs-event-pages');
 
 function cleanSecret(value) {
   return String(value || '')
@@ -562,65 +563,50 @@ function deviceBase() {
   return String(process.env.HIKVISION_DEVICE_BASE || `${scheme}://${DEVICE_IP}:${port}`).replace(/\/$/, '');
 }
 
-async function fetchDeviceEvents(from, to, maxPages = 300) {
-  const url = `${deviceBase()}/ISAPI/AccessControl/AcsEvent?format=json`;
-  const queries = [
-    { major: 5, minor: 38 },
-    { major: 5, minor: 1 },
-    { major: 5, minor: 75 },
-    { major: 5, minor: 76 },
-    { major: 0, minor: 0 },
-  ];
+const ACS_QUERIES = [
+  { major: 5, minor: 38 },
+  { major: 5, minor: 1 },
+  { major: 5, minor: 75 },
+  { major: 5, minor: 76 },
+  { major: 0, minor: 0 },
+];
 
-  const bySerial = new Map();
-  for (const q of queries) {
-    let position = 0;
-    for (let page = 0; page < maxPages; page += 1) {
-      const searchBody = JSON.stringify({
-        AcsEventCond: {
-          searchID: `${Date.now()}-${q.major}-${q.minor}-${page}`,
-          searchResultPosition: position,
-          maxResults: 30,
-          major: q.major,
-          minor: q.minor,
-          startTime: isoLocal(from),
-          endTime: isoLocal(to),
-        },
-      });
+async function fetchDeviceEvents(from, to) {
+  const url = `${deviceBase()}/ISAPI/AccessControl/AcsEvent?format=json`;
+  const safetyPages = Math.max(1, Number(process.env.HIKVISION_ACS_SAFETY_PAGES) || DEFAULT_SAFETY_PAGES);
+  const result = await fetchAllAcsEvents({
+    queries: ACS_QUERIES,
+    startTime: isoLocal(from),
+    endTime: isoLocal(to),
+    safetyPages,
+    requestPage: async (cond) => {
       const res = await digestRequest(
         url,
         { method: 'POST', headers: { 'Content-Type': 'application/json' } },
-        searchBody,
+        JSON.stringify({ AcsEventCond: cond }),
       );
       if (res.status < 200 || res.status >= 300) {
-        console.log(`[bridge] AcsEvent major=${q.major} minor=${q.minor} → HTTP ${res.status}: ${res.text.slice(0, 120)}`);
-        break;
+        const line = `[bridge] AcsEvent major=${cond.major} minor=${cond.minor} position=${cond.searchResultPosition} → HTTP ${res.status}: ${String(res.text || '').slice(0, 120)}`;
+        if (Number(cond.searchResultPosition) > 0) console.error(line);
+        else console.warn(line);
+        return { ok: false, status: res.status, error: `HTTP ${res.status}` };
       }
       const acs = res.json?.AcsEvent || {};
       const list = acs.InfoList;
       const rows = !list ? [] : Array.isArray(list) ? list : [list];
-      for (const ev of rows) {
-        const key = `${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`;
-        bySerial.set(key, ev);
-      }
-      const num = Number(acs.numOfMatches || rows.length || 0);
-      const total = Number(acs.totalMatches || 0);
-      const status = String(acs.responseStatusStrg || '').toUpperCase();
-      if (!rows.length || status === 'NO MATCH') break;
-      // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that
-      // (stopping there is what made later punches / dates go missing).
-      const hasMore = status === 'MORE' || (total > 0 && position + num < total);
-      if (!hasMore) break;
-      position += Math.max(num, 1);
-    }
-  }
-  // Each event type is fetched separately; merge into real chronological order so IN/OUT pairing is right.
-  return Array.from(bySerial.values()).sort((a, b) => {
-    const ta = String(a.time || a.dateTime || '');
-    const tb = String(b.time || b.dateTime || '');
-    if (ta !== tb) return ta < tb ? -1 : 1;
-    return Number(a.serialNo || 0) - Number(b.serialNo || 0);
+      return {
+        ok: true,
+        rows,
+        numOfMatches: Number(acs.numOfMatches || rows.length || 0),
+        totalMatches: Number(acs.totalMatches || 0),
+        responseStatus: acs.responseStatusStrg || '',
+      };
+    },
   });
+  if (result.incomplete) {
+    console.error(`[bridge] Incomplete device read ${isoLocal(from)} → ${isoLocal(to)}: ${result.errors.join('; ')}`);
+  }
+  return result;
 }
 
 function pad2(n) {
@@ -781,6 +767,7 @@ async function postEvents(rawEvents, postedKeys, force = false, replace = false)
     sent: punches.length,
     imported: 0,
     skipped: 0,
+    unrostered: 0,
     replaced: 0,
     protectedCards: 0,
     errors: [],
@@ -810,6 +797,7 @@ async function postEvents(rawEvents, postedKeys, force = false, replace = false)
     for (const p of chunk) postedKeys.add(p._key);
     summary.imported += Number(result?.imported || 0);
     summary.skipped += Number(result?.skipped || 0);
+    summary.unrostered += Number(result?.unrostered || 0);
     summary.replaced += Number(result?.replaced || 0);
     summary.protectedCards += Number(result?.protected || 0);
     summary.errors.push(...(Array.isArray(result?.errors) ? result.errors : []));
@@ -829,15 +817,21 @@ async function tick() {
   console.log(`[bridge] Polling device ${DEVICE_IP}:${DEVICE_PORT} (Digest) from ${from.toISOString()} …`);
   if (!(await deviceReady())) return;
 
-  const rawEvents = await fetchDeviceEvents(from, to);
+  const fetched = await fetchDeviceEvents(from, to);
+  const rawEvents = fetched.events || [];
   const r = await postEvents(rawEvents, postedKeys);
+  if (fetched.incomplete) {
+    saveState({ lastSyncAt: state.lastSyncAt || null, postedKeys: Array.from(postedKeys).slice(-5000) });
+    console.error('[bridge] This poll was not marked finished because the device did not return the full window.');
+    return;
+  }
   saveState({ lastSyncAt: new Date().toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
   if (!r.sent) {
     console.log(`[bridge] No new punches (raw events: ${r.raw})`);
     return;
   }
   console.log(`[bridge] Posted ${r.sent} punch(es) to ${CLOUD_PUNCHES_URL}. Sample: ${r.sample}`);
-  console.log(`[bridge] Cloud result: imported ${r.imported}, skipped ${r.skipped}${r.errors.length ? `, errors: ${r.errors.slice(0, 3).join('; ')}` : ''}`);
+  console.log(`[bridge] Cloud result: imported ${r.imported}, skipped ${r.skipped}, unrostered ${r.unrostered}${r.errors.length ? `, errors: ${r.errors.slice(0, 3).join('; ')}` : ''}`);
 }
 
 function ymd(d) {
@@ -854,33 +848,48 @@ async function syncDays(fromDay, toDay, label, force, replace = false) {
   if (!(await deviceReady())) return null;
 
   const postedKeys = new Set(loadState().postedKeys || []);
-  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0, replaced: 0, protectedCards: 0 };
+  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0, unrostered: 0, replaced: 0, protectedCards: 0 };
   const errors = new Set();
+  let incomplete = false;
   let day = new Date(fromDay.getFullYear(), fromDay.getMonth(), fromDay.getDate());
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
 
+  const readDay = async (dayStart, dayEnd) => {
+    const fetched = await fetchDeviceEvents(dayStart, dayEnd);
+    if (fetched.incomplete) {
+      incomplete = true;
+      fetched.errors.forEach((e) => errors.add(e));
+    }
+    return fetched;
+  };
+
   if (replace) {
-    // 1) Read the WHOLE range from the device first. Nothing in HR is touched if the device has no data.
+    // Read the whole range first. An incomplete day is not sent, so HR is not replaced with a short set.
     const all = new Map();
     while (day <= last) {
       const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-      const events = await fetchDeviceEvents(day, next, 300);
-      console.log(`[bridge] ${label} read ${ymd(day)}: ${events.length} device punch(es)`);
-      for (const ev of events) {
-        all.set(`${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`, ev);
+      const fetched = await readDay(day, next);
+      console.log(`[bridge] ${label} read ${ymd(day)}: ${fetched.events.length} device punch(es)${fetched.incomplete ? ' INCOMPLETE — day not replaced' : ''}`);
+      if (!fetched.incomplete) {
+        for (const ev of fetched.events) {
+          all.set(`${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`, ev);
+        }
       }
       day = next;
+    }
+    if (incomplete) {
+      console.error(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} stopped: device read incomplete, so HR was not replaced.`);
+      return { ...totals, errors: Array.from(errors), incomplete: true };
     }
     const rawAll = Array.from(all.values());
     if (!rawAll.length) {
       console.log(`[bridge] ${label}: device returned no punches for ${ymd(fromDay)} → ${ymd(toDay)} — nothing replaced.`);
       return { ...totals, errors: [], noDeviceData: true };
     }
-    // 2) Replace in HR: one request per day (HR removes that employee/day's old device punches, then imports these).
     const r = await postEvents(rawAll, postedKeys, true, true);
     r.errors.forEach((e) => errors.add(e));
     for (const k of Object.keys(totals)) totals[k] += r[k] || 0;
-    console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} REPLACE done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, replaced ${totals.replaced}, kept (edited/approved) ${totals.protectedCards}, skipped ${totals.skipped}`);
+    console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} REPLACE done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, replaced ${totals.replaced}, kept (edited/approved) ${totals.protectedCards}, unrostered ${totals.unrostered}, skipped ${totals.skipped}`);
     if (errors.size) {
       console.log(`[bridge] ${label} server messages: ${Array.from(errors).slice(0, 10).join('; ')}`);
     }
@@ -889,9 +898,10 @@ async function syncDays(fromDay, toDay, label, force, replace = false) {
 
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const r = await postEvents(await fetchDeviceEvents(day, next, 300), postedKeys, force);
-    if (r.raw || force) {
-      console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}`);
+    const fetched = await readDay(day, next);
+    const r = await postEvents(fetched.events, postedKeys, force);
+    if (r.raw || force || fetched.incomplete) {
+      console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, unrostered ${r.unrostered}, already in HR/skipped ${r.skipped}${fetched.incomplete ? ' INCOMPLETE' : ''}`);
     }
     r.errors.forEach((e) => errors.add(e));
     for (const k of Object.keys(totals)) totals[k] += r[k] || 0;
@@ -900,11 +910,11 @@ async function syncDays(fromDay, toDay, label, force, replace = false) {
     }
     day = next;
   }
-  console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, already in HR/skipped ${totals.skipped}`);
+  console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} ${incomplete ? 'INCOMPLETE' : 'done'}: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, unrostered ${totals.unrostered}, already in HR/skipped ${totals.skipped}`);
   if (errors.size) {
     console.log(`[bridge] ${label} server messages: ${Array.from(errors).slice(0, 10).join('; ')}`);
   }
-  return { ...totals, errors: Array.from(errors) };
+  return { ...totals, errors: Array.from(errors), incomplete };
 }
 
 /** HR app "Sync Now" (cloud mode) queues date ranges; this also tells HR the office PC is online. */
@@ -961,16 +971,32 @@ async function runQueuedSyncs() {
         });
         continue;
       }
+      const review = r.unrostered ? `, ${r.unrostered} kept for review (no roster)` : '';
+      if (r.incomplete) {
+        await report({
+          status: 'failed',
+          device_punches: r.sent,
+          imported: r.imported,
+          skipped: r.skipped,
+          unrostered: r.unrostered,
+          replaced: r.replaced,
+          protected_cards: r.protectedCards,
+          message: `The device did not return the full date range, so this sync was not completed. ${(r.errors[0] || '').slice(0, 1500)}`,
+          errors: r.errors.slice(0, 50).map((e) => String(e).slice(0, 500)),
+        });
+        continue;
+      }
       await report({
         status: 'done',
         device_punches: r.sent,
         imported: r.imported,
         skipped: r.skipped,
+        unrostered: r.unrostered,
         replaced: r.replaced,
         protected_cards: r.protectedCards,
         message: replace
-          ? `Device punches ${r.sent}: ${r.imported} imported, ${r.replaced} old device time card(s) replaced, ${r.protectedCards} edited/approved card(s) kept, ${r.skipped} skipped/rejected.`
-          : `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected.`,
+          ? `Device punches ${r.sent}: ${r.imported} imported, ${r.replaced} old device time card(s) replaced, ${r.protectedCards} edited/approved card(s) kept${review}, ${r.skipped} skipped/rejected.`
+          : `Device punches ${r.sent}: ${r.imported} new${review}, ${r.skipped} already in HR or rejected.`,
         errors: r.errors.slice(0, 50).map((e) => String(e).slice(0, 500)),
       });
     } catch (e) {
@@ -990,7 +1016,12 @@ async function reportUsers(fromDay, toDay) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    for (const ev of await fetchDeviceEvents(day, next, 200)) {
+    const fetched = await fetchDeviceEvents(day, next);
+    if (fetched.incomplete) {
+      console.error(`[bridge] User report incomplete on ${ymd(day)}: ${fetched.errors.join('; ')}`);
+      return false;
+    }
+    for (const ev of fetched.events) {
       const mapped = mapEvent(ev);
       if (!mapped) continue;
       const u = users.get(mapped.employeeNo) || { name: '', punches: 0, days: new Set() };
@@ -1091,7 +1122,7 @@ async function main() {
         : `[bridge] Backfill ${ymd(fromDay)} → ${ymd(toDay)} (sends every device punch; HR skips ones it already has)`,
     );
     const res = await syncDays(fromDay, toDay, 'Backfill', true, replaceFlag);
-    process.exit(res && !res.noDeviceData ? 0 : 1);
+    process.exit(res && !res.noDeviceData && !res.incomplete ? 0 : 1);
   }
 
   if (reportArg) {
