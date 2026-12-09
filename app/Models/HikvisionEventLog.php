@@ -7,6 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class HikvisionEventLog extends Model
 {
+    public const STATUS_UNROSTERED = 'unrostered';
+
+    /** These rows are tried again on the next sync or an explicit reprocess. */
+    public const RETRYABLE_STATUSES = ['error', self::STATUS_UNROSTERED];
+
     protected $fillable = [
         'device_id',
         'serial_no',

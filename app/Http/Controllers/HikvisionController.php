@@ -192,6 +192,7 @@ class HikvisionController extends Controller
                 'replace_existing' => fn ($table) => $table->boolean('replace_existing')->default(false),
                 'replaced' => fn ($table) => $table->unsignedInteger('replaced')->default(0),
                 'protected_cards' => fn ($table) => $table->unsignedInteger('protected_cards')->default(0),
+                'unrostered' => fn ($table) => $table->unsignedInteger('unrostered')->default(0),
             ] as $column => $add) {
                 if (!Schema::hasColumn('hikvision_sync_requests', $column)) {
                     Schema::table('hikvision_sync_requests', fn ($table) => $add($table));
@@ -318,11 +319,14 @@ class HikvisionController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
+        $this->ensureSyncRequestTables();
+
         $validated = $request->validate([
             'status' => 'required|in:running,done,failed',
             'device_punches' => 'nullable|integer|min:0',
             'imported' => 'nullable|integer|min:0',
             'skipped' => 'nullable|integer|min:0',
+            'unrostered' => 'nullable|integer|min:0',
             'replaced' => 'nullable|integer|min:0',
             'protected_cards' => 'nullable|integer|min:0',
             'message' => 'nullable|string|max:2000',
@@ -512,6 +516,53 @@ class HikvisionController extends Controller
             ->get();
 
         return response()->json(['data' => $logs]);
+    }
+
+    /** Punches kept because that employee had no roster on that date. */
+    public function unrosteredPunches(Request $request)
+    {
+        $validated = $request->validate([
+            'device_id' => 'nullable|integer',
+            'employee_no' => 'nullable|string|max:64',
+            'employee_id' => 'nullable|integer',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date',
+        ]);
+
+        return response()->json($this->attendanceService->listUnrostered($validated));
+    }
+
+    /** Import kept punches once a roster covers their dates. */
+    public function reprocessUnrostered(Request $request)
+    {
+        $validated = $request->validate([
+            'device_id' => 'nullable|integer',
+            'employee_no' => 'nullable|string|max:64',
+            'employee_id' => 'nullable|integer',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date',
+            'ids' => 'nullable|array',
+            'ids.*' => 'integer',
+        ]);
+
+        $result = $this->attendanceService->reprocessUnrostered($validated);
+        $failed = (int) ($result['failed'] ?? 0);
+        if ($result['matched'] === 0) {
+            $message = 'No punches are waiting for a roster.';
+        } elseif ($failed > 0) {
+            $message = $result['imported'] > 0
+                ? "Imported {$result['imported']} punch(es). {$failed} could not be imported and remain in the review list."
+                : "{$failed} punch(es) could not be imported and remain in the review list.";
+        } elseif ($result['imported'] > 0) {
+            $message = "Imported {$result['imported']} punch(es) now that a roster is assigned.";
+        } else {
+            $message = 'Those punches still have no roster, so they stay in the review list.';
+        }
+
+        return response()->json([
+            'message' => $message,
+            'data' => $result,
+        ]);
     }
 
     public function importExcel(Request $request)
