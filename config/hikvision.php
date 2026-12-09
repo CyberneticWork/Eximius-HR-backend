@@ -6,6 +6,13 @@ return [
     'webhook_secret' => env('HIKVISION_WEBHOOK_SECRET'),
 
     /*
+    | Explicit cloud API root for office bridge / webhooks (optional).
+    | Example (Hilburn): https://apihilburn.insourceit.cc
+    | When empty, HikvisionDevice::publicApiBase() uses the current request host, then APP_URL.
+    */
+    'public_api_url' => env('HIKVISION_PUBLIC_API_URL'),
+
+    /*
     | Force modes (Solar parity):
     | HIKVISION_LAN_MODE=1          — always attempt direct ISAPI
     | HIKVISION_FORCE_CLOUD_BRIDGE=1 — never call LAN; use office bridge only

@@ -10,6 +10,7 @@ use App\Models\EmployeeWiseAllowance;
 use App\Models\EmployeeWiseDeduction;
 use App\Models\EmployeeWiseBonus;
 use App\Models\loans;
+use App\Models\salary_process;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
@@ -373,6 +374,154 @@ class EmployeeReportService
                 'loan_outstanding' => round($loanOutstanding, 2),
             ],
         ];
+    }
+
+    /**
+     * Hilburn export presets: attendance_sheet | payroll_snapshot | full_dump
+     */
+    public function buildHilburnExport(string $preset, ?int $companyId = null): array
+    {
+        $preset = strtolower(trim($preset));
+        $allowed = ['attendance_sheet', 'payroll_snapshot', 'full_dump'];
+        if (!in_array($preset, $allowed, true)) {
+            throw new \InvalidArgumentException('Invalid Hilburn export preset.');
+        }
+
+        if ($preset === 'full_dump') {
+            $report = $this->buildReport(null, null, $companyId, null, false);
+            return [
+                'preset' => $preset,
+                'filter' => ['company_id' => $companyId],
+                'employees' => $report['employees'] ?? [],
+                'summary' => $report['summary'] ?? [],
+            ];
+        }
+
+        $query = employee::with([
+            'organizationAssignment.company:id,name,company_code',
+            'organizationAssignment.designation:id,name',
+            'compensation',
+        ])->excludeContract()->where(function ($q) {
+            $q->where('is_active', 1)->orWhere('is_active', true);
+        })->orderBy('full_name');
+
+        if ($companyId) {
+            $query->whereHas('organizationAssignment', fn ($q) => $q->where('company_id', $companyId));
+        }
+
+        $employees = $query->get();
+        $ids = $employees->pluck('id');
+
+        $paidByEmp = [];
+        $monthKeys = [];
+        if ($preset === 'payroll_snapshot' && $ids->isNotEmpty()) {
+            [$paidByEmp, $monthKeys] = $this->allowancesPaidLastSixMonths($ids->all());
+        }
+
+        $rows = $employees->map(function ($emp) use ($preset, $paidByEmp, $monthKeys) {
+            $org = $emp->organizationAssignment;
+            $comp = $emp->compensation;
+            $base = [
+                'epf' => $emp->epf,
+                'name' => $emp->full_name ?: $emp->name_with_initials,
+                'designation' => $org?->designation?->name,
+            ];
+
+            if ($preset === 'attendance_sheet') {
+                return $base;
+            }
+
+            $paid = $paidByEmp[$emp->id] ?? ['total' => 0.0, 'by_month' => [], 'items' => []];
+            $byMonth = [];
+            foreach ($monthKeys as $key) {
+                $byMonth[$key] = round((float) ($paid['by_month'][$key] ?? 0), 2);
+            }
+
+            return $base + [
+                'bank_name' => $comp?->bank_name,
+                'bank_code' => $comp?->bank_code,
+                'branch_name' => $comp?->branch_name,
+                'branch_code' => $comp?->branch_code,
+                'account_no' => $comp?->bank_account_no,
+                'basic_salary' => round((float) ($comp?->basic_salary ?? 0), 2),
+                'allowances_last_6_months' => array_values($paid['items']),
+                'allowances_last_6_months_by_month' => $byMonth,
+                'allowances_last_6_months_total' => round((float) $paid['total'], 2),
+            ];
+        })->values()->all();
+
+        return [
+            'preset' => $preset,
+            'filter' => ['company_id' => $companyId],
+            'months' => $monthKeys,
+            'rows' => $rows,
+            'generated_at' => now()->toDateTimeString(),
+        ];
+    }
+
+    /**
+     * Allowances actually paid (salary run processed/issued) in the last 6 calendar months
+     * including the current month. Returns [byEmployee, orderedMonthKeys (Y-m)].
+     */
+    private function allowancesPaidLastSixMonths(array $employeeIds): array
+    {
+        $monthKeys = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $monthKeys[] = Carbon::now()->startOfMonth()->subMonths($i)->format('Y-m');
+        }
+        $years = array_values(array_unique(array_map(fn ($k) => substr($k, 0, 4), $monthKeys)));
+
+        $result = [];
+        $runs = salary_process::query()
+            ->whereIn('employee_id', $employeeIds)
+            ->whereIn('year', $years)
+            ->whereIn('status', ['processed', 'issued'])
+            ->get(['employee_id', 'month', 'year', 'allowances']);
+
+        foreach ($runs as $run) {
+            $monthNo = $this->monthNumber($run->month);
+            if (!$monthNo) {
+                continue;
+            }
+            $key = sprintf('%04d-%02d', (int) $run->year, $monthNo);
+            if (!in_array($key, $monthKeys, true)) {
+                continue;
+            }
+            $items = is_array($run->allowances) ? $run->allowances : (json_decode((string) $run->allowances, true) ?: []);
+            $result[$run->employee_id] ??= ['total' => 0.0, 'by_month' => [], 'items' => []];
+            foreach ($items as $item) {
+                $amount = round((float) ($item['amount'] ?? 0), 2);
+                if ($amount == 0.0) {
+                    continue;
+                }
+                $result[$run->employee_id]['total'] += $amount;
+                $result[$run->employee_id]['by_month'][$key] = ($result[$run->employee_id]['by_month'][$key] ?? 0) + $amount;
+                $result[$run->employee_id]['items'][] = [
+                    'code' => $item['code'] ?? null,
+                    'name' => $item['name'] ?? ($item['allowance_name'] ?? null),
+                    'amount' => $amount,
+                    'month' => $monthNo,
+                    'year' => (int) $run->year,
+                ];
+            }
+        }
+
+        return [$result, $monthKeys];
+    }
+
+    private function monthNumber(mixed $month): ?int
+    {
+        if (is_numeric($month)) {
+            $n = (int) $month;
+
+            return $n >= 1 && $n <= 12 ? $n : null;
+        }
+
+        try {
+            return Carbon::parse('1 ' . $month)->month;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private function fmtDate(mixed $date): ?string

@@ -10,12 +10,14 @@ use App\Models\departments;
 use App\Models\designation;
 use App\Models\employee;
 use App\Models\employment_type;
+use App\Models\Branch;
 use App\Models\organization_assignment;
 use App\Models\spouse;
 use App\Models\sub_departments;
 use App\Services\EmployeeUserLinker;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
 class EmployeeExcelImportService
@@ -336,6 +338,8 @@ class EmployeeExcelImportService
             'organization' => [
                 'companyCode' => $companyCode,
                 'companyName' => $companyName,
+                'orgBranchName' => $this->cell($column, 'org_branch') ?: null,
+                'orgBranchCode' => $this->cell($column, 'org_branch_code') ?: null,
                 'departmentName' => $this->cell($column, 'department') ?: null,
                 'subDepartmentName' => $this->cell($column, 'sub_department') ?: null,
                 'designationName' => $designationName,
@@ -367,6 +371,11 @@ class EmployeeExcelImportService
             ? $this->resolveSubDepartment($department->id, $org['subDepartmentName'])
             : null;
         $designation = $this->resolveDesignation($org['designationName']);
+        $branchId = $this->resolveBranchId(
+            $company->id,
+            $org['orgBranchName'] ?? null,
+            $org['orgBranchCode'] ?? null
+        );
 
         $spouseRecord = null;
         if (!empty($personal['spouse'])) {
@@ -381,6 +390,7 @@ class EmployeeExcelImportService
 
         $orgAssignment = organization_assignment::create([
             'company_id' => $company->id,
+            'branch_id' => $branchId,
             'department_id' => $department?->id,
             'sub_department_id' => $subDepartment?->id,
             'designation_id' => $designation->id,
@@ -590,6 +600,11 @@ class EmployeeExcelImportService
             ? $this->resolveSubDepartment($department->id, $org['subDepartmentName'])
             : null;
         $designation = $this->resolveDesignation($org['designationName']);
+        $branchId = $this->resolveBranchId(
+            $company->id,
+            $org['orgBranchName'] ?? null,
+            $org['orgBranchCode'] ?? null
+        );
         $employmentStatusLabel = $personal['employmentStatusLabel']
             ?? $org['employmentStatusLabel']
             ?? 'Permanent';
@@ -600,6 +615,7 @@ class EmployeeExcelImportService
         if ($orgAssignment) {
             $orgAssignment->update([
                 'company_id' => $company->id,
+                'branch_id' => $branchId,
                 'department_id' => $department?->id,
                 'sub_department_id' => $subDepartment?->id,
                 'designation_id' => $designation->id,
@@ -614,6 +630,7 @@ class EmployeeExcelImportService
         } else {
             $orgAssignment = organization_assignment::create([
                 'company_id' => $company->id,
+                'branch_id' => $branchId,
                 'department_id' => $department?->id,
                 'sub_department_id' => $subDepartment?->id,
                 'designation_id' => $designation->id,
@@ -761,6 +778,35 @@ class EmployeeExcelImportService
         throw new \RuntimeException(
             "Unknown company '{$companyName}' / '{$companyCode}'. Create the company in Cybernetic Admin first, then use that exact name or code."
         );
+    }
+
+    private function resolveBranchId(int $companyId, ?string $name, ?string $code): ?int
+    {
+        if (!Schema::hasTable('branches') || !Schema::hasColumn('organization_assignments', 'branch_id')) {
+            return null;
+        }
+
+        $name = trim((string) $name);
+        $code = trim((string) $code);
+        if ($name === '' && $code === '') {
+            return null;
+        }
+
+        $query = Branch::query()->where('company_id', $companyId)->where('is_active', true);
+        if ($code !== '') {
+            $byCode = (clone $query)->whereRaw('LOWER(code) = ?', [strtolower($code)])->first();
+            if ($byCode) {
+                return $byCode->id;
+            }
+        }
+        if ($name !== '') {
+            $byName = (clone $query)->whereRaw('LOWER(name) = ?', [strtolower($name)])->first();
+            if ($byName) {
+                return $byName->id;
+            }
+        }
+
+        return null;
     }
 
     private function resolveDepartment(int $companyId, ?string $name): ?departments

@@ -122,12 +122,61 @@ class HikvisionDevice extends Model
         return array_values(array_unique(array_filter($urls)));
     }
 
+    /**
+     * Public API root the office bridge / device webhooks must call.
+     * Prefer HIKVISION_PUBLIC_API_URL, then the host of the current HTTP request
+     * (so a migrated tenant like apihilburn.insourceit.cc is not stuck on an old APP_URL),
+     * then APP_URL. Shared hosts that route Laravel via index.php get that suffix.
+     */
     public static function publicApiBase(): string
     {
-        $base = rtrim((string) config('app.url'), '/');
+        $override = trim((string) (config('hikvision.public_api_url') ?: env('HIKVISION_PUBLIC_API_URL', '')));
+        if ($override !== '') {
+            return self::normalizePublicApiBase($override);
+        }
+
+        if (!app()->runningInConsole()) {
+            try {
+                $req = request();
+                $host = strtolower((string) ($req?->getHost() ?? ''));
+                if ($host !== '' && !in_array($host, ['localhost', '127.0.0.1'], true)) {
+                    $scheme = $req->getScheme() ?: 'https';
+                    // Honor reverse-proxy HTTPS when TrustProxies is configured.
+                    if ($req->isSecure()) {
+                        $scheme = 'https';
+                    }
+
+                    return self::normalizePublicApiBase($scheme.'://'.$host);
+                }
+            } catch (\Throwable) {
+                // fall through to APP_URL
+            }
+        }
+
+        return self::normalizePublicApiBase((string) config('app.url'));
+    }
+
+    public static function normalizePublicApiBase(string $base): string
+    {
+        $base = rtrim(trim($base), '/');
+        if ($base === '') {
+            return $base;
+        }
+
         $origin = preg_replace('#/index\.php$#i', '', $base) ?: $base;
         $host = strtolower((string) (parse_url($origin, PHP_URL_HOST) ?: ''));
-        if ($host !== '' && str_contains($host, 'cyberneticde.site')) {
+
+        // Hilburn API cutover: never hand the office bridge the retired cyberneticde host.
+        if (in_array($host, ['apihilburn.cyberneticde.site', 'hilburn.cyberneticde.site'], true)) {
+            $origin = 'https://apihilburn.insourceit.cc';
+            $host = 'apihilburn.insourceit.cc';
+        }
+
+        // cyberneticde.site and insourceit.cc both front Laravel through /index.php
+        if ($host !== '' && (
+            str_ends_with($host, 'cyberneticde.site')
+            || str_ends_with($host, 'insourceit.cc')
+        )) {
             return $origin.'/index.php';
         }
 

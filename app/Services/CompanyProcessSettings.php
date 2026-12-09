@@ -142,6 +142,14 @@ class CompanyProcessSettings
                 'available' => true,
             ],
             [
+                'key' => 'hilburn_hr',
+                'label' => 'Hilburn HR amendments',
+                'group' => 'Organization',
+                'summary' => 'Off = standard screens only. On = Branch Master, Hilburn employee export presets, New Recruitment / Resignation / Birthday reports, roster Branch selection, import Branch column, and Compensation without Sports Funds plus an allowance add-on.',
+                'affects' => ['branch_master', 'employee_master', 'roster', 'reports', 'compensation'],
+                'available' => true,
+            ],
+            [
                 'key' => 'holiday_calendar',
                 'label' => 'Holiday calendar pack',
                 'group' => 'Coming soon',
@@ -150,6 +158,11 @@ class CompanyProcessSettings
                 'available' => false,
             ],
         ];
+    }
+
+    public static function usesHilburnHr($source): bool
+    {
+        return self::packEnabled($source, 'hilburn_hr');
     }
 
     public static function normalize(?string $mode): string

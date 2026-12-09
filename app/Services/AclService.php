@@ -45,6 +45,7 @@ class AclService
             'medical_leave' => CompanyProcessSettings::usesMedicalLeave($company),
             'salary_advance' => CompanyProcessSettings::usesSalaryAdvancePack($company),
             'hr_company_create' => CompanyProcessSettings::usesHrCompanyCreate($company),
+            'hilburn_hr' => CompanyProcessSettings::usesHilburnHr($company),
         ];
     }
 

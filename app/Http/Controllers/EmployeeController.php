@@ -15,10 +15,12 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use App\Mail\EmployeePasswordSendEmail;
+use App\Models\Branch;
 use App\Models\organization_assignment;
 use App\Services\EmployeeReportService;
 use App\Services\CompanyLocationService;
 use App\Services\CompanyProcessSettings;
+use Illuminate\Support\Facades\Schema;
 use App\Services\EmployeeFollowingQualificationService;
 use App\Services\EmployeePreviousEmploymentService;
 use App\Services\EmployeeQualificationService;
@@ -153,6 +155,19 @@ class EmployeeController extends Controller
         } elseif ($status !== 'all') {
             $query->where(function ($q) {
                 $q->where('is_active', 1)->orWhere('is_active', true);
+            });
+        }
+
+        $joinedFrom = $request->input('joined_from');
+        $joinedTo = $request->input('joined_to');
+        if ($joinedFrom || $joinedTo) {
+            $query->whereHas('organizationAssignment', function ($q) use ($joinedFrom, $joinedTo) {
+                if ($joinedFrom) {
+                    $q->whereDate('date_of_joining', '>=', $joinedFrom);
+                }
+                if ($joinedTo) {
+                    $q->whereDate('date_of_joining', '<=', $joinedTo);
+                }
             });
         }
 
@@ -658,7 +673,8 @@ class EmployeeController extends Controller
                 'contract_period_to' => empty($organization['contractTo']) ? null : $organization['contractTo'],
                 'date_of_resigning' => empty($organization['resignationDate']) ? null : $organization['resignationDate'],
                 'is_active' => $this->resolveEmployeeActiveStatus($organization['currentStatus'] ?? 1),
-            ] + $this->locationAttributes($organization, $companyId));
+            ] + $this->locationAttributes($organization, $companyId)
+              + $this->branchAttributes($organization, $companyId));
 
             $isActive = $this->resolveEmployeeActiveStatus($organization['currentStatus'] ?? 1);
 
@@ -805,9 +821,10 @@ class EmployeeController extends Controller
                 'stamp' => (bool) ($compensation['stamp'] ?? false),
                 'employee_category' => $organization['employeeCategory'] ?? 'Non-Executive',
                 'monthly_bonus' => $this->numberOrZero($compensation['monthlyBonus'] ?? null),
-                'sports_fund_percentage' => $this->numberOrNull($compensation['sportsFundPercentage'] ?? null),
                 'staff_fund_amount' => $this->numberOrZero($compensation['staffFundAmount'] ?? null),
-            ]);
+            ] + (CompanyProcessSettings::usesHilburnHr($companyId)
+                ? []
+                : ['sports_fund_percentage' => $this->numberOrNull($compensation['sportsFundPercentage'] ?? null)]));
 
             // Add default roster
             // $employee->rosters()->create([
@@ -908,6 +925,37 @@ class EmployeeController extends Controller
         }
 
         return ['location_id' => $locationId];
+    }
+
+    /**
+     * Optional organizational branch (Hilburn). Older clients omit `branch` / `branch_id`.
+     */
+    private function branchAttributes(array $organization, $companyId): array
+    {
+        if (!Schema::hasColumn('organization_assignments', 'branch_id')) {
+            return [];
+        }
+
+        $branchId = $organization['branch_id'] ?? $organization['branch'] ?? null;
+        if ($branchId === null || $branchId === '' || $branchId === 'all') {
+            if (!array_key_exists('branch', $organization) && !array_key_exists('branch_id', $organization)) {
+                return [];
+            }
+
+            return ['branch_id' => null];
+        }
+
+        $branch = Branch::query()
+            ->where('company_id', $companyId)
+            ->where('id', $branchId)
+            ->where('is_active', true)
+            ->first();
+
+        if (!$branch) {
+            throw new HttpException(422, 'Invalid branch for the selected company.');
+        }
+
+        return ['branch_id' => $branch->id];
     }
 
     /** Request field => [company add-on key, service with ensureSchema()/sync()]. */
@@ -1034,6 +1082,9 @@ class EmployeeController extends Controller
         if (app(CompanyLocationService::class)->ready()) {
             $relations[] = 'organizationAssignment.location';
         }
+        if (Schema::hasColumn('organization_assignments', 'branch_id')) {
+            $relations[] = 'organizationAssignment.branch';
+        }
 
         $employee = employee::with($relations)->findOrFail($id);
 
@@ -1107,6 +1158,27 @@ class EmployeeController extends Controller
         );
 
         return response()->json($report);
+    }
+
+    /**
+     * Hilburn pack exports: attendance_sheet | payroll_snapshot | full_dump
+     */
+    public function hilburnExport(Request $request)
+    {
+        $preset = (string) $request->query('preset', 'attendance_sheet');
+        $companyId = $request->query('company_id') ? (int) $request->query('company_id') : null;
+
+        if ($companyId && !CompanyProcessSettings::usesHilburnHr($companyId)) {
+            return response()->json(['message' => 'Hilburn HR pack is not enabled for this company.'], 403);
+        }
+
+        try {
+            $payload = $this->employeeReportService->buildHilburnExport($preset, $companyId);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($payload);
     }
 
     private function formatEmployeeExport(employee $employee): array
@@ -1478,7 +1550,8 @@ class EmployeeController extends Controller
                     'contract_period_to' => empty($organization['contractTo']) ? null : $organization['contractTo'],
                     'date_of_resigning' => empty($organization['resignationDate']) ? null : $organization['resignationDate'],
                     'is_active' => $this->resolveEmployeeActiveStatus($organization['currentStatus'] ?? $employee->is_active ?? 1),
-                ] + $this->locationAttributes($organization, $companyId));
+                ] + $this->locationAttributes($organization, $companyId)
+                  + $this->branchAttributes($organization, $companyId));
             }
 
             $isActive = $this->resolveEmployeeActiveStatus(
@@ -1608,9 +1681,10 @@ class EmployeeController extends Controller
                     'stamp' => (bool) ($compensation['stamp'] ?? false),
                     'employee_category' => $organization['employeeCategory'] ?? 'Non-Executive',
                     'monthly_bonus' => $this->numberOrZero($compensation['monthlyBonus'] ?? null),
-                    'sports_fund_percentage' => $this->numberOrNull($compensation['sportsFundPercentage'] ?? null),
                     'staff_fund_amount' => $this->numberOrZero($compensation['staffFundAmount'] ?? null),
-                ]);
+                ] + (CompanyProcessSettings::usesHilburnHr($educationCompanyId)
+                    ? []
+                    : ['sports_fund_percentage' => $this->numberOrNull($compensation['sportsFundPercentage'] ?? null)]));
             }
 
             DB::commit();

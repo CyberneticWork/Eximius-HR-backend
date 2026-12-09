@@ -62,6 +62,8 @@ class EmployeeExcelTemplateService
         'bank_account_no' => 'Bank Account No',
         'company_name' => 'Company Name *',
         'company_code' => 'Company Code *',
+        'org_branch' => 'Org Branch',
+        'org_branch_code' => 'Org Branch Code',
         'department' => 'Department',
         'sub_department' => 'Sub Department',
         'supervisor' => 'Supervisor',

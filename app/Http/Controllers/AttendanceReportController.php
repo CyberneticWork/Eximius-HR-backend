@@ -176,6 +176,7 @@ class AttendanceReportController extends Controller
                 'employee.organizationAssignment.company',
                 'employee.organizationAssignment.department',
                 'employee.organizationAssignment.subDepartment',
+                'employee.organizationAssignment.designation',
                 'employee.rosters' => function($q) use ($date) {
                     $q->whereDate('date_from', '<=', $date)
                       ->orderBy('date_from', 'desc');
@@ -239,8 +240,10 @@ class AttendanceReportController extends Controller
                 'empNo' => $employee->attendance_employee_no ?? null,
                 'name' => $employee->full_name ?? null,
                 'company' => $org->company->name ?? null,
+                'company_code' => $org->company->company_code ?? null,
                 'department' => $org->department->name ?? null,
                 'sub_department' => $org->subDepartment->name ?? null,
+                'designation' => $org->designation->name ?? null,
                 'date' => $record->date,
                 'in_time' => $record->in_time ?? '-',
                 'out_time' => $record->out_time ?? '-',
@@ -417,6 +420,7 @@ class AttendanceReportController extends Controller
             'employee.organizationAssignment.company',
             'employee.organizationAssignment.department',
             'employee.organizationAssignment.subDepartment',
+            'employee.organizationAssignment.designation',
         ])
             ->select(
                 'employee_id',
@@ -449,8 +453,10 @@ class AttendanceReportController extends Controller
                 'empNo' => $employee->attendance_employee_no ?? null,
                 'name' => $employee->full_name ?? null,
                 'company' => $org->company->name ?? null,
+                'company_code' => $org->company->company_code ?? null,
                 'department' => $org->department->name ?? null,
                 'sub_department' => $org->subDepartment->name ?? null,
+                'designation' => $org->designation->name ?? null,
                 'date' => $record->date,
                 'in_time' => $record->in_time ?? '-',
                 'out_time' => $record->out_time ?? '-',
@@ -567,6 +573,7 @@ class AttendanceReportController extends Controller
                 'employee.organizationAssignment.company',
                 'employee.organizationAssignment.department',
                 'employee.organizationAssignment.subDepartment',
+                'employee.organizationAssignment.designation',
                 'employee.rosters' => function($q) use ($endDate) {
                     $q->whereDate('date_from', '<=', $endDate)
                       ->orderBy('date_from', 'desc');
@@ -714,8 +721,10 @@ class AttendanceReportController extends Controller
                     'empNo' => $employee->attendance_employee_no ?? null,
                     'name' => $employee->full_name ?? null,
                     'company' => $org->company->name ?? null,
+                    'company_code' => $org->company->company_code ?? null,
                     'department' => $org->department->name ?? null,
                     'sub_department' => $org->subDepartment->name ?? null,
+                    'designation' => $org->designation->name ?? null,
                     'date' => $record->date,
                     'in_time' => $record->in_time ?? '-',
                     'out_time' => $record->out_time ?? '-',
@@ -925,6 +934,7 @@ class AttendanceReportController extends Controller
                 'employee.organizationAssignment.company',
                 'employee.organizationAssignment.department',
                 'employee.organizationAssignment.subDepartment',
+                'employee.organizationAssignment.designation',
                 // සේවකයාගේ Roster එක සහ ඒකට අදාල Shift එක ගෙන්වා ගැනීම
                 'employee.rosters' => function($q) use ($date) {
                     $q->whereDate('date_from', '<=', $date)
@@ -1021,8 +1031,10 @@ class AttendanceReportController extends Controller
                 'empNo' => $employee->attendance_employee_no ?? null,
                 'name' => $employee->full_name ?? null,
                 'company' => $org->company->name ?? null,
+                'company_code' => $org->company->company_code ?? null,
                 'department' => $org->department->name ?? null,
                 'sub_department' => $org->subDepartment->name ?? null,
+                'designation' => $org->designation->name ?? null,
                 'date' => $record->date,
                 'in_time' => $record->in_time ?? '-',
                 'out_time' => $record->out_time ?? '-',
@@ -1109,6 +1121,7 @@ class AttendanceReportController extends Controller
                 'employee.organizationAssignment.company',
                 'employee.organizationAssignment.department',
                 'employee.organizationAssignment.subDepartment',
+                'employee.organizationAssignment.designation',
                 // සේවකයාගේ Roster එක ගෙන්වා ගැනීම
                 'employee.rosters' => function($q) use ($endDate) {
                     $q->whereDate('date_from', '<=', $endDate)
@@ -1284,8 +1297,10 @@ class AttendanceReportController extends Controller
                     'empNo' => $employee->attendance_employee_no ?? null,
                     'name' => $employee->full_name ?? null,
                     'company' => $org->company->name ?? null,
+                    'company_code' => $org->company->company_code ?? null,
                     'department' => $org->department->name ?? null,
                     'sub_department' => $org->subDepartment->name ?? null,
+                    'designation' => $org->designation->name ?? null,
                     'date' => $record->date,
                     'in_time' => $record->in_time ?? '-',
                     'out_time' => $record->out_time ?? '-',

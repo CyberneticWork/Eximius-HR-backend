@@ -13,6 +13,7 @@ use App\Http\Controllers\SalaryController;
 use App\Http\Controllers\ApiDataController;
 use App\Http\Controllers\CompanyController;
 use App\Http\Controllers\CompanyLocationController;
+use App\Http\Controllers\BranchController;
 use App\Http\Controllers\MediaUploadController;
 use App\Http\Controllers\CyberneticAdminController;
 use App\Http\Controllers\EmployeeController;
@@ -131,6 +132,10 @@ Route::post('employes/post/update', [EmployeeController::class, 'update']);
 Route::get('/emp/table', [EmployeeController::class, 'getEmployeesForTable']);
 Route::get('/employees/export/data', [EmployeeController::class, 'export']);
 Route::get('/employees/report/export', [EmployeeController::class, 'report']);
+Route::get('/employees/report/hilburn', [EmployeeController::class, 'hilburnExport']);
+Route::get('/reports/lifecycle/recruitment', [\App\Http\Controllers\EmployeeLifecycleReportController::class, 'recruitment']);
+Route::get('/reports/lifecycle/resignation', [\App\Http\Controllers\EmployeeLifecycleReportController::class, 'resignation']);
+Route::get('/reports/lifecycle/birthday', [\App\Http\Controllers\EmployeeLifecycleReportController::class, 'birthday']);
 Route::get('/emp/search', [EmployeeController::class, 'search']);
 Route::get('/emp/search/empno', [EmployeeController::class, 'searchByAttendanceNo']);
 Route::get('/employees/by-employment-type/{typeName}', [EmployeeController::class, 'getByEmploymentType']);
@@ -169,6 +174,7 @@ Route::post('/companies', [CompanyController::class, 'store'])->middleware('cybe
 Route::apiResource('companies', CompanyController::class)->except(['store']);
 Route::apiResource('departments', DepartmentsController::class)->only(['store', 'update', 'destroy']);
 Route::apiResource('company-locations', CompanyLocationController::class)->only(['index', 'store', 'update', 'destroy']);
+Route::apiResource('branches', BranchController::class)->only(['index', 'store', 'update', 'destroy']);
 Route::apiResource('subdepartments', SubDepartmentsController::class);
 
 

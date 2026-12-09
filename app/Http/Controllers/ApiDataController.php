@@ -14,6 +14,7 @@ use App\Models\sub_departments;
 use App\Models\organization_assignment;
 use App\Services\CompanyHostScope;
 use App\Services\ContractEmployeeScope;
+use Illuminate\Support\Facades\Schema;
 
 class ApiDataController extends Controller
 {
@@ -184,12 +185,16 @@ class ApiDataController extends Controller
         }
 
         $companyId = $request->query('company_id');
+        $branchId = $request->query('branch_id');
 
         $employees = $this->rosterEmployeesQuery()
-            ->whereHas('organizationAssignment', function ($query) use ($id, $companyId) {
+            ->whereHas('organizationAssignment', function ($query) use ($id, $companyId, $branchId) {
                 $query->where('department_id', $id);
                 if ($companyId) {
                     $query->where('company_id', $companyId);
+                }
+                if ($branchId && Schema::hasColumn('organization_assignments', 'branch_id')) {
+                    $query->where('branch_id', $branchId);
                 }
             })
             ->get($this->rosterEmployeeColumns());
@@ -206,9 +211,10 @@ class ApiDataController extends Controller
 
         $companyId = $request->query('company_id');
         $departmentId = $request->query('department_id');
+        $branchId = $request->query('branch_id');
 
         $employees = $this->rosterEmployeesQuery()
-            ->whereHas('organizationAssignment', function ($query) use ($id, $companyId, $departmentId) {
+            ->whereHas('organizationAssignment', function ($query) use ($id, $companyId, $departmentId, $branchId) {
                 $query->where('sub_department_id', $id);
                 if ($departmentId) {
                     $query->where('department_id', $departmentId);
@@ -216,24 +222,32 @@ class ApiDataController extends Controller
                 if ($companyId) {
                     $query->where('company_id', $companyId);
                 }
+                if ($branchId && Schema::hasColumn('organization_assignments', 'branch_id')) {
+                    $query->where('branch_id', $branchId);
+                }
             })
             ->get($this->rosterEmployeeColumns());
 
         return response()->json($employees, 200);
     }
 
-    public function employeesByCompany($id)
+    public function employeesByCompany(Request $request, $id)
     {
         $company = company::find($id);
         if (!$company) {
             return response()->json(['message' => 'Company not found'], 404);
         }
 
+        $branchId = $request->query('branch_id');
+
         // Roster company-wise needs every staff member under the company
         // (including contract / unset active flags). Soft-deleted rows stay hidden.
         $employees = $this->rosterEmployeesQuery()
-            ->whereHas('organizationAssignment', function ($query) use ($id) {
+            ->whereHas('organizationAssignment', function ($query) use ($id, $branchId) {
                 $query->where('company_id', $id);
+                if ($branchId && Schema::hasColumn('organization_assignments', 'branch_id')) {
+                    $query->where('branch_id', $branchId);
+                }
             })
             ->get($this->rosterEmployeeColumns());
 

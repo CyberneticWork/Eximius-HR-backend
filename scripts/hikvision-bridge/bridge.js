@@ -137,8 +137,10 @@ const HR_APIS = {
   'apisunfohr.cyberneticde.site': 'https://apisunfohr.cyberneticde.site',
   'bdchrnew.cyberneticde.site': 'https://apibdchrnew.cyberneticde.site',
   'apibdchrnew.cyberneticde.site': 'https://apibdchrnew.cyberneticde.site',
-  'hilburn.cyberneticde.site': 'https://apihilburn.cyberneticde.site',
-  'apihilburn.cyberneticde.site': 'https://apihilburn.cyberneticde.site',
+  // Hilburn moved off cyberneticde.site — always prefer the insourceit API.
+  'hilburn.cyberneticde.site': 'https://apihilburn.insourceit.cc',
+  'apihilburn.cyberneticde.site': 'https://apihilburn.insourceit.cc',
+  'hilburn.insourceit.cc': 'https://apihilburn.insourceit.cc',
   'apihilburn.insourceit.cc': 'https://apihilburn.insourceit.cc',
 };
 
@@ -1002,6 +1004,12 @@ function acquireLock() {
 }
 
 async function main() {
+  // Remap retired Hilburn cyberneticde hosts even before cloud-base refresh.
+  if (CLOUD_BASE_URL) {
+    CLOUD_PUNCHES_URL = canonicalPunchesUrl(CLOUD_BASE_URL, CLOUD_PUNCHES_URL);
+  } else if (CLOUD_PUNCHES_URL) {
+    CLOUD_PUNCHES_URL = canonicalPunchesUrl(CLOUD_PUNCHES_URL, CLOUD_PUNCHES_URL);
+  }
   await refreshCloudPunchesUrl();
   console.log('[bridge] Sohan HR Hikvision bridge started');
   console.log(

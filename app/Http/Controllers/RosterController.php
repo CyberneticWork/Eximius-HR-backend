@@ -74,6 +74,7 @@ class RosterController extends Controller
         $validator = Validator::make($request->all(), [
             'shift_code' => 'required|exists:shifts,id',
             'company_id' => 'nullable|exists:companies,id',
+            'branch_id' => 'nullable|exists:branches,id',
             'department_id' => 'nullable|exists:departments,id',
             'sub_department_id' => 'nullable|exists:sub_departments,id',
             'employee_id' => 'required|exists:employees,id',
@@ -141,6 +142,7 @@ class RosterController extends Controller
                 $newRosters[] = [
                     'roster_id' => $rosterId,
                     'company_id' => $data['company_id'] ?? null,
+                    'branch_id' => $data['branch_id'] ?? null,
                     'department_id' => $data['department_id'] ?? null,
                     'sub_department_id' => $data['sub_department_id'] ?? null,
                     'employee_id' => $employeeId,
@@ -179,6 +181,7 @@ class RosterController extends Controller
             $validator = Validator::make($entry, [
                 'shift_code' => 'required|exists:shifts,id',
                 'company_id' => 'nullable|exists:companies,id',
+                'branch_id' => 'nullable|exists:branches,id',
                 'department_id' => 'nullable|exists:departments,id',
                 'sub_department_id' => 'nullable|exists:sub_departments,id',
                 'employee_id' => 'required|exists:employees,id',
@@ -253,6 +256,7 @@ class RosterController extends Controller
                     $insertData[] = [
                         'roster_id' => $rosterId,
                         'company_id' => $item['data']['company_id'] ?? null,
+                        'branch_id' => $item['data']['branch_id'] ?? null,
                         'department_id' => $item['data']['department_id'] ?? null,
                         'sub_department_id' => $item['data']['sub_department_id'] ?? null,
                         'employee_id' => $item['employee_id'],
@@ -374,6 +378,7 @@ class RosterController extends Controller
             'date_from' => 'nullable|date',
             'date_to' => 'nullable|date|after_or_equal:date_from',
             'company_id' => 'nullable|exists:companies,id',
+            'branch_id' => 'nullable|exists:branches,id',
             'department_id' => 'nullable|exists:departments,id',
             'sub_department_id' => 'nullable|exists:sub_departments,id',
             'employee_id' => 'nullable|string', 
@@ -384,7 +389,7 @@ class RosterController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $query = Roster::with(['company', 'department', 'subDepartment', 'employee', 'shift'])
+        $query = Roster::with(['company', 'department', 'subDepartment', 'employee', 'shift', 'branch'])
             ->orderBy('created_at', 'desc');
 
         if ($request->filled('date_from') || $request->filled('date_to')) {
@@ -407,6 +412,10 @@ class RosterController extends Controller
 
         if ($request->filled('company_id')) {
             $query->where('company_id', $request->company_id);
+        }
+
+        if ($request->filled('branch_id')) {
+            $query->where('branch_id', $request->branch_id);
         }
 
         if ($request->filled('department_id')) {

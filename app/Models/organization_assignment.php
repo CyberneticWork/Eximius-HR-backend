@@ -14,6 +14,7 @@ class organization_assignment extends Model
         'department_id',
         'sub_department_id',
         'location_id',
+        'branch_id',
         'designation_id',
         'current_supervisor',
         'date_of_joining',
@@ -57,6 +58,11 @@ class organization_assignment extends Model
     public function location()
     {
         return $this->belongsTo(CompanyLocation::class, 'location_id');
+    }
+
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class, 'branch_id');
     }
 
     public function designation()

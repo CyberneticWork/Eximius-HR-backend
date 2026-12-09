@@ -13,6 +13,7 @@ class Roster extends Model
         'shift_code',
         'roster_id',
         'company_id',
+        'branch_id',
         'department_id',
         'sub_department_id',
         'employee_id',
@@ -47,6 +48,11 @@ class Roster extends Model
     public function company()
     {
         return $this->belongsTo(company::class);
+    }
+
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class, 'branch_id');
     }
 
     //relation for shift
