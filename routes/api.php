@@ -333,6 +333,8 @@ Route::get('/hikvision/devices/{id}/sync-requests', [HikvisionController::class,
 Route::post('/hikvision/devices/{id}/configure-webhook', [HikvisionController::class, 'configureWebhook']);
 Route::get('/hikvision/devices/{id}/agent-config', [HikvisionController::class, 'agentConfig']);
 Route::get('/hikvision/devices/{id}/logs', [HikvisionController::class, 'eventLogs']);
+Route::get('/hikvision/unrostered', [HikvisionController::class, 'unrosteredPunches']);
+Route::post('/hikvision/unrostered/reprocess', [HikvisionController::class, 'reprocessUnrostered']);
 Route::post('/attendance/import-hikvision-excel', [HikvisionController::class, 'importExcel']);
 
 

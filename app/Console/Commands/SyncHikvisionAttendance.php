@@ -29,10 +29,18 @@ class SyncHikvisionAttendance extends Command
             return self::SUCCESS;
         }
 
+        $ok = true;
         foreach ($devices as $device) {
             $this->line("Syncing {$device->name} ({$device->ip_address})...");
             $result = $service->syncDevice($device);
-            $this->info("  imported={$result['imported']} skipped={$result['skipped']}");
+            $this->info('  imported='.($result['imported'] ?? 0)
+                .' skipped='.($result['skipped'] ?? 0)
+                .' unrostered='.($result['unrostered'] ?? 0));
+
+            if (!($result['ok'] ?? false)) {
+                $ok = false;
+                $this->error('  sync incomplete or failed');
+            }
 
             if (!empty($result['errors'])) {
                 foreach ($result['errors'] as $error) {
@@ -41,6 +49,6 @@ class SyncHikvisionAttendance extends Command
             }
         }
 
-        return self::SUCCESS;
+        return $ok ? self::SUCCESS : self::FAILURE;
     }
 }
