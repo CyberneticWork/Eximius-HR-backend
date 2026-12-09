@@ -51,8 +51,11 @@ class HikvisionAttendanceService
         }
 
         $deviceReadFailed = !($pull['ok'] ?? false);
-        if ($deviceReadFailed && empty($pull['events'])) {
+        if ($deviceReadFailed && ($replace || empty($pull['events']))) {
             $message = $pull['message'] ?? ($pull['errors'][0] ?? 'Sync failed');
+            if ($replace) {
+                $message .= ' Nothing was replaced because the device did not return the full range.';
+            }
             $device->update(['last_error' => $message]);
 
             return [
@@ -63,9 +66,11 @@ class HikvisionAttendanceService
                 'imported' => 0,
                 'skipped' => 0,
                 'unrostered' => 0,
+                'replaced' => 0,
+                'protected' => 0,
                 'errors' => $pull['errors'] ?: [$message],
                 'message' => $message,
-                'raw_events' => 0,
+                'raw_events' => count($pull['events'] ?? []),
             ];
         }
 
@@ -461,6 +466,17 @@ class HikvisionAttendanceService
             ->exists();
 
         if ($recent) {
+            $this->rememberEventLog(
+                $device,
+                $parsed,
+                $eventAt,
+                $source,
+                'skipped',
+                'Duplicate within 5 seconds',
+                null,
+                $retryLogId
+            );
+
             return ['status' => 'duplicate', 'message' => 'Duplicate within 5 seconds'];
         }
 
@@ -659,10 +675,7 @@ class HikvisionAttendanceService
             ->orderBy('id')
             ->get();
 
-        $numbers = $logs->pluck('employee_no')->filter()->unique()->values();
-        $employees = $numbers->isEmpty()
-            ? collect()
-            : employee::query()->whereIn('attendance_employee_no', $numbers->all())->get()->keyBy('attendance_employee_no');
+        $employees = $this->employeesByDeviceNumber($logs->pluck('employee_no')->filter()->unique()->all());
 
         $groups = [];
         foreach ($logs as $log) {
@@ -673,7 +686,7 @@ class HikvisionAttendanceService
             $empNo = (string) $log->employee_no;
             $key = $empNo.'|'.$date;
             if (!isset($groups[$key])) {
-                $employee = $employees->get($empNo);
+                $employee = $this->employeeForDeviceNumber($employees, $empNo);
                 $groups[$key] = [
                     'employee_no' => $empNo,
                     'employee_id' => $employee?->id,
@@ -721,11 +734,14 @@ class HikvisionAttendanceService
         $imported = 0;
         $still = 0;
         $skipped = 0;
+        $failed = 0;
         $errors = [];
 
         foreach ($logs as $log) {
             $device = $log->device;
             if (!$device) {
+                $failed++;
+                $this->keepUnrosteredAfterFailedReprocess($log, 'Device missing');
                 $still++;
                 continue;
             }
@@ -747,10 +763,11 @@ class HikvisionAttendanceService
             } elseif ($outcome['status'] === 'unrostered') {
                 $still++;
             } else {
+                $failed++;
+                $message = (string) ($outcome['message'] ?? 'Could not import this punch');
+                $this->keepUnrosteredAfterFailedReprocess($log, $message);
                 $still++;
-                if (!empty($outcome['message'])) {
-                    $errors[] = (string) $outcome['message'];
-                }
+                $errors[] = $message;
             }
         }
 
@@ -758,9 +775,23 @@ class HikvisionAttendanceService
             'matched' => $logs->count(),
             'imported' => $imported,
             'still_unrostered' => $still,
+            'failed' => $failed,
             'skipped' => $skipped,
             'errors' => array_slice(array_values(array_unique($errors)), 0, 20),
         ];
+    }
+
+    /** A failed retry must stay on the review list. processPunch stores other failures as error. */
+    private function keepUnrosteredAfterFailedReprocess(HikvisionEventLog $log, string $message): void
+    {
+        $log->refresh();
+        if ($log->status === HikvisionEventLog::STATUS_UNROSTERED) {
+            return;
+        }
+        $log->status = HikvisionEventLog::STATUS_UNROSTERED;
+        $log->time_card_id = null;
+        $log->message = $message;
+        $log->save();
     }
 
     private function unrosteredQuery(array $filters)
@@ -774,19 +805,14 @@ class HikvisionAttendanceService
             $query->whereIn('id', array_map('intval', $filters['ids']));
         }
         if (!empty($filters['employee_no'])) {
-            $query->where('employee_no', trim((string) $filters['employee_no']));
+            $this->constrainEmployeeNo($query, 'employee_no', trim((string) $filters['employee_no']));
         }
         if (!empty($filters['employee_id'])) {
             $employee = employee::find((int) $filters['employee_id']);
             if (!$employee) {
                 $query->whereRaw('1 = 0');
             } else {
-                $raw = trim((string) $employee->attendance_employee_no);
-                $alts = array_values(array_unique(array_filter([
-                    $raw,
-                    ctype_digit($raw) ? ltrim($raw, '0') : null,
-                ])));
-                $query->whereIn('employee_no', $alts !== [] ? $alts : ['']);
+                $this->constrainEmployeeNo($query, 'employee_no', trim((string) $employee->attendance_employee_no));
             }
         }
         if (!empty($filters['from_date'])) {
@@ -797,5 +823,76 @@ class HikvisionAttendanceService
         }
 
         return $query;
+    }
+
+    /** Device IDs are often zero-padded ("0006") while HR stores "6". */
+    private function constrainEmployeeNo($query, string $column, string $hrNo): void
+    {
+        $query->where(function ($inner) use ($column, $hrNo) {
+            $inner->where($column, $hrNo);
+            if (ctype_digit($hrNo) && ltrim($hrNo, '0') !== '') {
+                $inner->orWhereRaw($this->integerCast($column).' = ?', [(int) $hrNo]);
+            }
+        });
+    }
+
+    /** @param  array<int, string>  $numbers */
+    private function employeesByDeviceNumber(array $numbers)
+    {
+        $numbers = array_values(array_unique(array_filter(array_map(
+            fn ($n) => trim((string) $n),
+            $numbers
+        ))));
+        if ($numbers === []) {
+            return collect();
+        }
+
+        $numeric = [];
+        foreach ($numbers as $number) {
+            if (ctype_digit($number) && ltrim($number, '0') !== '') {
+                $numeric[] = (int) $number;
+            }
+        }
+
+        $employees = employee::query()->where(function ($query) use ($numbers, $numeric) {
+            $query->whereIn('attendance_employee_no', $numbers);
+            if ($numeric) {
+                $placeholders = implode(',', array_fill(0, count($numeric), '?'));
+                $query->orWhereRaw($this->integerCast('attendance_employee_no')." IN ({$placeholders})", $numeric);
+            }
+        })->get();
+
+        $indexed = collect();
+        foreach ($employees as $employee) {
+            $indexed->put((string) $employee->attendance_employee_no, $employee);
+            $bare = ltrim((string) $employee->attendance_employee_no, '0');
+            if ($bare !== '' && ctype_digit((string) $employee->attendance_employee_no)) {
+                $indexed->put($bare, $employee);
+            }
+        }
+
+        return $indexed;
+    }
+
+    private function employeeForDeviceNumber($employees, string $deviceNo): ?employee
+    {
+        if ($employees->has($deviceNo)) {
+            return $employees->get($deviceNo);
+        }
+        if (ctype_digit($deviceNo)) {
+            $bare = ltrim($deviceNo, '0');
+            if ($bare !== '' && $employees->has($bare)) {
+                return $employees->get($bare);
+            }
+        }
+
+        return null;
+    }
+
+    private function integerCast(string $column): string
+    {
+        return Schema::getConnection()->getDriverName() === 'mysql'
+            ? 'CAST('.$column.' AS UNSIGNED)'
+            : 'CAST('.$column.' AS INTEGER)';
     }
 }

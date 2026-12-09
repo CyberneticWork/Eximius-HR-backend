@@ -180,6 +180,144 @@ class HikvisionAttendanceSyncTest extends TestCase
         $this->assertSame(2, HikvisionEventLog::where('status', 'unrostered')->whereDate('event_time', '2026-12-03')->count());
     }
 
+    public function test_incomplete_replace_does_not_delete_existing_punches(): void
+    {
+        $employee = $this->seedEmployee();
+        $this->assignRoster('2026-12-01', '2026-12-30');
+        $device = $this->makeDevice();
+        $card = time_card::create([
+            'employee_id' => $employee->id,
+            'date' => '2026-12-01',
+            'time' => '08:05:00',
+            'entry' => '1',
+            'status' => 'IN',
+            'approval_status' => 'Active',
+        ]);
+        HikvisionEventLog::create([
+            'device_id' => $device->id,
+            'serial_no' => 9001,
+            'employee_no' => '1001',
+            'event_time' => '2026-12-01 08:05:00',
+            'source' => 'sync',
+            'time_card_id' => $card->id,
+            'status' => 'imported',
+        ]);
+        $this->fakeAcs($this->monthEvents(), 'fail-second-page');
+
+        $response = $this->actingAs($this->hrUser())->postJson("/api/hikvision/devices/{$device->id}/sync", [
+            'from_date' => '2026-12-01',
+            'to_date' => '2026-12-30',
+            'replace' => true,
+        ]);
+
+        $response->assertStatus(422);
+        $response->assertJsonPath('data.incomplete', true);
+        $response->assertJsonPath('data.replaced', 0);
+        $response->assertJsonPath('data.imported', 0);
+        $this->assertNull($card->fresh()->deleted_at);
+        $this->assertSame(1, time_card::count());
+    }
+
+    public function test_padded_device_id_matches_the_hr_employee(): void
+    {
+        $employee = $this->seedEmployee();
+        $employee->attendance_employee_no = '6';
+        $employee->save();
+        $device = $this->makeDevice();
+        HikvisionEventLog::create([
+            'device_id' => $device->id,
+            'serial_no' => 1,
+            'employee_no' => '0006',
+            'event_time' => '2026-12-02 08:00:00',
+            'source' => 'sync',
+            'status' => 'unrostered',
+            'message' => 'No roster assigned for this employee on this date',
+        ]);
+
+        $list = $this->actingAs($this->hrUser())->getJson('/api/hikvision/unrostered?employee_id='.$employee->id);
+        $list->assertOk();
+        $list->assertJsonPath('total_punches', 1);
+        $list->assertJsonPath('data.0.employee_no', '0006');
+        $list->assertJsonPath('data.0.employee_id', $employee->id);
+        $list->assertJsonPath('data.0.employee_name', 'Amal Perera');
+
+        $byNumber = $this->actingAs($this->hrUser())->getJson('/api/hikvision/unrostered?employee_no=6');
+        $byNumber->assertOk();
+        $byNumber->assertJsonPath('total_punches', 1);
+
+        $this->assignRoster('2026-12-02', '2026-12-02');
+        $again = $this->actingAs($this->hrUser())->postJson('/api/hikvision/unrostered/reprocess', [
+            'employee_id' => $employee->id,
+        ]);
+        $again->assertOk();
+        $again->assertJsonPath('data.matched', 1);
+    }
+
+    public function test_nearby_imported_punch_clears_the_unrostered_review_row(): void
+    {
+        $employee = $this->seedEmployee();
+        $device = $this->makeDevice();
+        $card = time_card::create([
+            'employee_id' => $employee->id,
+            'date' => '2026-12-02',
+            'time' => '08:00:00',
+            'entry' => '1',
+            'status' => 'IN',
+            'approval_status' => 'Active',
+        ]);
+        HikvisionEventLog::create([
+            'device_id' => $device->id,
+            'serial_no' => 1,
+            'employee_no' => '1001',
+            'event_time' => '2026-12-02 08:00:00',
+            'source' => 'sync',
+            'time_card_id' => $card->id,
+            'status' => 'imported',
+        ]);
+        $review = HikvisionEventLog::create([
+            'device_id' => $device->id,
+            'serial_no' => 2,
+            'employee_no' => '1001',
+            'event_time' => '2026-12-02 08:00:03',
+            'source' => 'sync',
+            'status' => 'unrostered',
+            'message' => 'No roster assigned for this employee on this date',
+        ]);
+
+        $response = $this->actingAs($this->hrUser())->postJson('/api/hikvision/unrostered/reprocess', [
+            'employee_no' => '1001',
+        ]);
+
+        $response->assertOk();
+        $response->assertJsonPath('data.skipped', 1);
+        $response->assertJsonPath('data.still_unrostered', 0);
+        $this->assertSame('skipped', $review->fresh()->status);
+        $this->assertSame(0, HikvisionEventLog::where('status', 'unrostered')->count());
+    }
+
+    public function test_failed_reprocess_keeps_the_punch_on_the_review_list(): void
+    {
+        $device = $this->makeDevice();
+        $review = HikvisionEventLog::create([
+            'device_id' => $device->id,
+            'serial_no' => 3,
+            'employee_no' => 'NOBODY',
+            'event_time' => '2026-12-04 08:00:00',
+            'source' => 'sync',
+            'status' => 'unrostered',
+            'message' => 'No roster assigned for this employee on this date',
+        ]);
+
+        $response = $this->actingAs($this->hrUser())->postJson('/api/hikvision/unrostered/reprocess');
+
+        $response->assertOk();
+        $response->assertJsonPath('data.failed', 1);
+        $response->assertJsonPath('data.still_unrostered', 1);
+        $response->assertJsonPath('data.imported', 0);
+        $this->assertStringContainsString('remain in the review list', (string) $response->json('message'));
+        $this->assertSame('unrostered', $review->fresh()->status);
+    }
+
     private function hrUser(): User
     {
         $user = new User();
@@ -229,7 +367,8 @@ class HikvisionAttendanceSyncTest extends TestCase
             'start_time' => '08:00:00',
             'end_time' => '17:00:00',
         ]);
-        $employee = employee::where('attendance_employee_no', '1001')->firstOrFail();
+        $employee = employee::where('attendance_employee_no', '1001')->first()
+            ?? employee::query()->firstOrFail();
 
         Roster::create([
             'roster_id' => 'daily',
@@ -275,12 +414,12 @@ class HikvisionAttendanceSyncTest extends TestCase
         return $events;
     }
 
-    private function event(int $serial, string $date, string $time): array
+    private function event(int $serial, string $date, string $time, string $employeeNo = '1001'): array
     {
         return [
             'serialNo' => $serial,
             'time' => "{$date}T{$time}+05:30",
-            'employeeNoString' => '1001',
+            'employeeNoString' => $employeeNo,
             'minor' => 38,
             'major' => 5,
         ];
