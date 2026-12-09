@@ -59,6 +59,12 @@ class AclService
         $packModules = config('hr_acl.pack_modules', []);
         foreach ($packModules as $pack => $keys) {
             if (in_array($moduleKey, $keys, true)) {
+                // Hilburn dedicated hosts must unlock Branch Master / lifecycle
+                // reports even before the Cybernetic pack checkbox is set.
+                if ($pack === 'hilburn_hr') {
+                    return CompanyProcessSettings::usesHilburnHr($company);
+                }
+
                 return CompanyProcessSettings::packEnabled($company, $pack);
             }
         }
