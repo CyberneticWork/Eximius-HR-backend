@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\SalaryProcessAudit;
 use App\Models\salary_process;
+use App\Services\AclService;
 use App\Services\CompanyLocationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -134,6 +135,13 @@ class SalaryController extends Controller
 
             // 2. Record එකක් නැත්නම් Employee ටේබල් එකෙන් විස්තර අරගෙන අලුත් එකක් හදන්න (Upsert)
             if (!$salaryRecord) {
+                $actor = $request->user();
+                if (!$actor || !app(AclService::class)->can($actor, 'SalaryProcessPage', 'add')) {
+                    DB::rollBack();
+
+                    return response()->json(['message' => 'Forbidden.'], 403);
+                }
+
                // Database එකේ ඇත්තටම තියෙන Columns (attendance_employee_no සහ full_name) විතරක් Select කරනවා
                 $empDetails = \Illuminate\Support\Facades\DB::table('employees as e')
                     ->select(
@@ -150,6 +158,8 @@ class SalaryController extends Controller
                     ->first();
 
                 if (!$empDetails) {
+                    DB::rollBack();
+
                     return response()->json(['message' => 'Employee details not found!'], 404);
                 }
 

@@ -152,6 +152,21 @@ class SensitiveAuthorizationTest extends TestCase
 
         $this->as($clerk)->postJson('/api/salary', [])->assertForbidden();
         $this->assertNotSame(403, $this->as($clerk)->putJson('/api/salary/1', [])->status());
+
+        $this->as($clerk)->putJson('/api/salary/1', [
+            'basic_salary' => 50000,
+            'status' => 'pending',
+            'month' => '01',
+            'year' => '2026',
+        ])->assertForbidden();
+
+        $hr = User::factory()->create(['role' => 'hr']);
+        $this->assertNotSame(403, $this->as($hr)->putJson('/api/salary/1', [
+            'basic_salary' => 50000,
+            'status' => 'pending',
+            'month' => '01',
+            'year' => '2026',
+        ])->status());
     }
 
     public function test_employee_cannot_list_company_employees(): void
