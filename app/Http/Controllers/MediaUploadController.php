@@ -71,4 +71,70 @@ class MediaUploadController extends Controller
 
         return response()->json(['url' => $url]);
     }
+
+    /**
+     * JSON/base64 upload fallback when browser multipart POST is dropped (Network Error).
+     */
+    public function storeBase64(Request $request)
+    {
+        $signedIn = (bool) $request->user('sanctum');
+        if (!$this->cyberneticAuth->checkRequest($request) && !$signedIn) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        if (!$this->firebase->isConfigured()) {
+            return response()->json(['message' => 'Firebase is not configured on the server.'], 503);
+        }
+
+        $request->validate([
+            'file_base64' => 'required|string',
+            'file_name' => 'nullable|string|max:255',
+            'mime' => 'nullable|string|max:120',
+            'folder' => 'nullable|string|max:120',
+        ]);
+
+        $raw = (string) $request->input('file_base64');
+        if (preg_match('/^data:([^;]+);base64,(.+)$/s', $raw, $m)) {
+            $mime = $m[1] ?: 'application/octet-stream';
+            $raw = $m[2];
+        } else {
+            $mime = $request->input('mime') ?: 'application/octet-stream';
+        }
+
+        $binary = base64_decode($raw, true);
+        if ($binary === false || $binary === '') {
+            return response()->json(['message' => 'Invalid base64 file data.'], 422);
+        }
+        if (strlen($binary) > 20 * 1024 * 1024) {
+            return response()->json(['message' => 'File too large (max 20MB).'], 422);
+        }
+
+        $folder = $request->input('folder') ?: 'hr';
+        $folder = preg_replace('/[^a-zA-Z0-9_\/\-]/', '', $folder) ?: 'hr';
+        $name = preg_replace('/[^\w.\-]+/', '_', (string) ($request->input('file_name') ?: 'upload.bin')) ?: 'upload.bin';
+
+        $tmp = tempnam(sys_get_temp_dir(), 'fbup');
+        if ($tmp === false) {
+            return response()->json(['message' => 'Could not create temp file.'], 500);
+        }
+        file_put_contents($tmp, $binary);
+
+        try {
+            $uploaded = new \Illuminate\Http\UploadedFile(
+                $tmp,
+                $name,
+                $mime,
+                null,
+                true
+            );
+            $url = $this->firebase->upload($uploaded, $folder);
+        } catch (\Throwable $e) {
+            @unlink($tmp);
+
+            return response()->json(['message' => $e->getMessage()], 502);
+        }
+        @unlink($tmp);
+
+        return response()->json(['url' => $url]);
+    }
 }

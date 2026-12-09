@@ -82,6 +82,7 @@ class RequireApiAuth
             || $path === 'api/apiData/departments'
             || str_starts_with($path, 'api/apiData/departments/')
             || $path === 'api/media/firebase'
+            || $path === 'api/media/firebase-base64'
             || $request->is([
                 'api/cybernetic-admin',
                 'api/cybernetic-admin/*',
@@ -92,6 +93,7 @@ class RequireApiAuth
                 'api/apiData/departments',
                 'api/apiData/departments/*',
                 'api/media/firebase',
+                'api/media/firebase-base64',
             ]);
     }
 }

@@ -169,6 +169,7 @@ Route::get('/public/company-logo/{id}', [CompanyController::class, 'publicLogo']
 Route::get('/public/firebase-status', [MediaUploadController::class, 'status']);
 Route::get('/public/firebase-media', [MediaUploadController::class, 'proxy']);
 Route::post('/media/firebase', [MediaUploadController::class, 'store']);
+Route::post('/media/firebase-base64', [MediaUploadController::class, 'storeBase64']);
 Route::post('/companies/{id}/activate-portal', [CompanyController::class, 'activatePortal'])->middleware('cybernetic');
 Route::post('/companies/{id}/logo', [CompanyController::class, 'uploadLogo'])->middleware('cybernetic');
 Route::post('/companies', [CompanyController::class, 'store'])->middleware('cybernetic');
