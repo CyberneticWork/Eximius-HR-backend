@@ -7,11 +7,31 @@ use App\Models\Roster;
 use App\Services\CompanyProcessSettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Carbon\Carbon;
 
 class RosterController extends Controller
 {
+    private function branchRules(): array
+    {
+        if (!Schema::hasTable('branches')) {
+            return ['branch_id' => 'nullable'];
+        }
+
+        return ['branch_id' => 'nullable|exists:branches,id'];
+    }
+
+    private function withBranchColumn(array $row): array
+    {
+        if (Schema::hasColumn('rosters', 'branch_id')) {
+            return $row;
+        }
+        unset($row['branch_id']);
+
+        return $row;
+    }
+
     public function index()
     {
         $rosters = Roster::with(['company', 'department', 'subDepartment', 'employee', 'shift'])
@@ -71,17 +91,16 @@ class RosterController extends Controller
             return $this->storeBulk($request);
         }
 
-        $validator = Validator::make($request->all(), [
+        $validator = Validator::make($request->all(), array_merge([
             'shift_code' => 'required|exists:shifts,id',
             'company_id' => 'nullable|exists:companies,id',
-            'branch_id' => 'nullable|exists:branches,id',
             'department_id' => 'nullable|exists:departments,id',
             'sub_department_id' => 'nullable|exists:sub_departments,id',
             'employee_id' => 'required|exists:employees,id',
             'date_from' => 'required|date',
             'date_to' => 'required|date|after_or_equal:date_from',
-            'overwrite' => 'nullable|boolean', 
-        ]);
+            'overwrite' => 'nullable|boolean',
+        ], $this->branchRules()));
 
         if ($validator->fails()) {
             return response()->json(['errors' => $validator->errors()], 422);
@@ -139,7 +158,7 @@ class RosterController extends Controller
             $now = now();
 
             foreach ($dates as $day) {
-                $newRosters[] = [
+                $newRosters[] = $this->withBranchColumn([
                     'roster_id' => $rosterId,
                     'company_id' => $data['company_id'] ?? null,
                     'branch_id' => $data['branch_id'] ?? null,
@@ -151,7 +170,7 @@ class RosterController extends Controller
                     'date_to' => $day,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ];
+                ]);
             }
 
             Roster::insert($newRosters);
@@ -178,16 +197,15 @@ class RosterController extends Controller
         $validatedEntries = [];
 
         foreach ($entries as $index => $entry) {
-            $validator = Validator::make($entry, [
+            $validator = Validator::make($entry, array_merge([
                 'shift_code' => 'required|exists:shifts,id',
                 'company_id' => 'nullable|exists:companies,id',
-                'branch_id' => 'nullable|exists:branches,id',
                 'department_id' => 'nullable|exists:departments,id',
                 'sub_department_id' => 'nullable|exists:sub_departments,id',
                 'employee_id' => 'required|exists:employees,id',
                 'date_from' => 'required|date',
                 'date_to' => 'required|date|after_or_equal:date_from',
-            ]);
+            ], $this->branchRules()));
 
             if ($validator->fails()) {
                 return response()->json(['errors' => $validator->errors(), 'index' => $index], 422);
@@ -253,7 +271,7 @@ class RosterController extends Controller
                 }
 
                 foreach ($item['dates'] as $day) {
-                    $insertData[] = [
+                    $insertData[] = $this->withBranchColumn([
                         'roster_id' => $rosterId,
                         'company_id' => $item['data']['company_id'] ?? null,
                         'branch_id' => $item['data']['branch_id'] ?? null,
@@ -265,7 +283,7 @@ class RosterController extends Controller
                         'date_to' => $day,
                         'created_at' => $now,
                         'updated_at' => $now,
-                    ];
+                    ]);
                 }
             }
 
@@ -374,22 +392,25 @@ class RosterController extends Controller
 
     public function search(Request $request)
     {
-        $validator = Validator::make($request->all(), [
+        $validator = Validator::make($request->all(), array_merge([
             'date_from' => 'nullable|date',
             'date_to' => 'nullable|date|after_or_equal:date_from',
             'company_id' => 'nullable|exists:companies,id',
-            'branch_id' => 'nullable|exists:branches,id',
             'department_id' => 'nullable|exists:departments,id',
             'sub_department_id' => 'nullable|exists:sub_departments,id',
-            'employee_id' => 'nullable|string', 
-            'roster_id' => 'nullable|string', 
-        ]);
+            'employee_id' => 'nullable|string',
+            'roster_id' => 'nullable|string',
+        ], $this->branchRules()));
 
         if ($validator->fails()) {
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $query = Roster::with(['company', 'department', 'subDepartment', 'employee', 'shift', 'branch'])
+        $with = ['company', 'department', 'subDepartment', 'employee', 'shift'];
+        if (Schema::hasColumn('rosters', 'branch_id')) {
+            $with[] = 'branch';
+        }
+        $query = Roster::with($with)
             ->orderBy('created_at', 'desc');
 
         if ($request->filled('date_from') || $request->filled('date_to')) {
@@ -414,7 +435,7 @@ class RosterController extends Controller
             $query->where('company_id', $request->company_id);
         }
 
-        if ($request->filled('branch_id')) {
+        if ($request->filled('branch_id') && Schema::hasColumn('rosters', 'branch_id')) {
             $query->where('branch_id', $request->branch_id);
         }
 
