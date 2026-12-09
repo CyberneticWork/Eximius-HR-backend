@@ -23,13 +23,13 @@ return new class extends Migration
 
         if (Schema::hasTable('organization_assignments') && !Schema::hasColumn('organization_assignments', 'branch_id')) {
             Schema::table('organization_assignments', function (Blueprint $table) {
-                $table->foreignId('branch_id')->nullable()->after('location_id')->constrained('branches')->nullOnDelete();
+                $table->foreignId('branch_id')->nullable()->constrained('branches')->nullOnDelete();
             });
         }
 
         if (Schema::hasTable('rosters') && !Schema::hasColumn('rosters', 'branch_id')) {
             Schema::table('rosters', function (Blueprint $table) {
-                $table->foreignId('branch_id')->nullable()->after('company_id')->constrained('branches')->nullOnDelete();
+                $table->foreignId('branch_id')->nullable()->constrained('branches')->nullOnDelete();
             });
         }
     }
