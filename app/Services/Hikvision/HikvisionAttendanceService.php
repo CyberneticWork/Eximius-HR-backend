@@ -382,16 +382,13 @@ class HikvisionAttendanceService
             ? $parsed['event_at']
             : Carbon::parse($parsed['event_at']);
 
-        // Serial numbers recycle — unique by device + serial + event time.
-        // Rejected punches (e.g. employee not in HR yet) are retried when the bridge sends them again.
+        // DB unique key is (device_id, serial_no). Rejected/error rows are retried on re-send.
         if (!empty($parsed['serial_no'])) {
-            $dup = HikvisionEventLog::where('device_id', $device->id)
+            $existing = HikvisionEventLog::where('device_id', $device->id)
                 ->where('serial_no', $parsed['serial_no'])
-                ->where('event_time', $eventAt)
-                ->where('status', '!=', 'error')
-                ->exists();
+                ->first();
 
-            if ($dup) {
+            if ($existing && $existing->status !== 'error') {
                 return ['status' => 'duplicate', 'message' => 'Event already processed'];
             }
         }
@@ -424,16 +421,15 @@ class HikvisionAttendanceService
             if ($statusCode === 201) {
                 $timeCardId = $payload['data']['id'] ?? null;
 
-                HikvisionEventLog::create([
-                    'device_id' => $device->id,
-                    'serial_no' => $parsed['serial_no'],
-                    'employee_no' => $parsed['employee_no'],
-                    'event_time' => $eventAt,
-                    'source' => $source,
-                    'time_card_id' => $timeCardId,
-                    'status' => 'imported',
-                    'message' => $payload['message'] ?? null,
-                ]);
+                $this->rememberEventLog(
+                    $device,
+                    $parsed,
+                    $eventAt,
+                    $source,
+                    'imported',
+                    $payload['message'] ?? null,
+                    $timeCardId
+                );
 
                 if (!empty($parsed['serial_no']) && $parsed['serial_no'] > (int) $device->last_serial_no) {
                     $device->update([
@@ -448,38 +444,37 @@ class HikvisionAttendanceService
             }
 
             if ($statusCode === 409) {
-                HikvisionEventLog::create([
-                    'device_id' => $device->id,
-                    'serial_no' => $parsed['serial_no'],
-                    'employee_no' => $parsed['employee_no'],
-                    'event_time' => $eventAt,
-                    'source' => $source,
-                    'status' => 'skipped',
-                    'message' => $payload['message'] ?? 'Duplicate within 5 minutes',
-                ]);
+                $this->rememberEventLog(
+                    $device,
+                    $parsed,
+                    $eventAt,
+                    $source,
+                    'skipped',
+                    $payload['message'] ?? 'Duplicate within 5 minutes'
+                );
 
                 return ['status' => 'duplicate', 'message' => $payload['message'] ?? null];
             }
 
             $message = $payload['message'] ?? ($payload['errors'] ?? 'Attendance rejected');
+            $messageText = is_array($message) ? json_encode($message) : (string) $message;
 
-            HikvisionEventLog::create([
-                'device_id' => $device->id,
-                'serial_no' => $parsed['serial_no'],
-                'employee_no' => $parsed['employee_no'],
-                'event_time' => $eventAt,
-                'source' => $source,
-                'status' => 'error',
-                'message' => is_array($message) ? json_encode($message) : $message,
-            ]);
+            $this->rememberEventLog(
+                $device,
+                $parsed,
+                $eventAt,
+                $source,
+                'error',
+                $messageText
+            );
 
             Log::info('Hikvision punch rejected', [
                 'device_id' => $device->id,
                 'employee_no' => $parsed['employee_no'],
-                'message' => $message,
+                'message' => $messageText,
             ]);
 
-            return ['status' => 'error', 'message' => is_array($message) ? json_encode($message) : $message];
+            return ['status' => 'error', 'message' => $messageText];
         } catch (\Throwable $e) {
             Log::error('Hikvision punch failed', [
                 'device_id' => $device->id,
@@ -487,7 +482,60 @@ class HikvisionAttendanceService
                 'error' => $e->getMessage(),
             ]);
 
+            try {
+                $this->rememberEventLog(
+                    $device,
+                    $parsed,
+                    $eventAt,
+                    $source,
+                    'error',
+                    $e->getMessage()
+                );
+            } catch (\Throwable) {
+                // ignore secondary log failure
+            }
+
             return ['status' => 'error', 'message' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Upsert by (device_id, serial_no) — matches the unique index and lets error punches retry.
+     */
+    private function rememberEventLog(
+        HikvisionDevice $device,
+        array $parsed,
+        Carbon $eventAt,
+        string $source,
+        string $status,
+        ?string $message,
+        ?int $timeCardId = null
+    ): void {
+        $attrs = [
+            'employee_no' => $parsed['employee_no'] ?? null,
+            'event_time' => $eventAt,
+            'source' => $source,
+            'time_card_id' => $timeCardId,
+            'status' => $status,
+            'message' => $message,
+        ];
+
+        $serial = $parsed['serial_no'] ?? null;
+        if ($serial !== null && $serial !== '') {
+            HikvisionEventLog::updateOrCreate(
+                [
+                    'device_id' => $device->id,
+                    'serial_no' => (int) $serial,
+                ],
+                $attrs
+            );
+
+            return;
+        }
+
+        HikvisionEventLog::create(array_merge([
+            'device_id' => $device->id,
+            'serial_no' => null,
+        ], $attrs));
     }
 }

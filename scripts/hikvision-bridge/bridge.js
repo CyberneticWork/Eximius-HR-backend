@@ -698,7 +698,8 @@ async function postToCloud(punches, replace = false) {
   const urls = punchesUrlCandidates(CLOUD_PUNCHES_URL);
   let lastErr = '';
   for (const url of urls) {
-    const res = await rawRequest(url, { method: 'POST', headers }, body);
+    // Catch-up batches can be large; Cloudflare/origin often needs >25s.
+    const res = await rawRequest(url, { method: 'POST', headers, timeout: 120000 }, body);
     if (res.status >= 200 && res.status < 300) {
       CLOUD_PUNCHES_URL = url;
       return res.json?.data || res.json;
