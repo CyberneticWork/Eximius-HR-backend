@@ -8,6 +8,9 @@ return new class extends Migration
 {
     public function up(): void
     {
+        if (Schema::getConnection()->getDriverName() !== 'mysql') {
+            return;
+        }
         if (Schema::hasTable('documents') && Schema::hasColumn('documents', 'document_path')) {
             DB::statement('ALTER TABLE documents MODIFY document_path TEXT NULL');
         }

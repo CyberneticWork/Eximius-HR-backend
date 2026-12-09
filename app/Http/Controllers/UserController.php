@@ -18,6 +18,10 @@ class UserController extends Controller
      */
     public function index()
     {
+        if ($denied = $this->denyWithout('view')) {
+            return $denied;
+        }
+
         $users = User::query()
             ->with(['employee:id,attendance_employee_no,full_name,nic'])
             ->get();
@@ -30,6 +34,10 @@ class UserController extends Controller
      */
     public function store(Request $request)
     {
+        if ($denied = $this->denyWithout('add')) {
+            return $denied;
+        }
+
         // Custom validation for clarity
         $allowedRoles = app(AclService::class)->allowedRoleKeys();
         $validator = Validator::make($request->all(), [
@@ -87,6 +95,10 @@ class UserController extends Controller
      */
     public function show(string $id)
     {
+        if ($denied = $this->denyWithout('view')) {
+            return $denied;
+        }
+
         $user = User::with(['employee:id,attendance_employee_no,full_name,nic'])->find($id);
         if (!$user) {
             return response()->json(['message' => 'User not found'], 404);
@@ -99,6 +111,10 @@ class UserController extends Controller
      */
     public function update(Request $request, string $id)
     {
+        if ($denied = $this->denyWithout('edit')) {
+            return $denied;
+        }
+
         // Find the user
         $user = User::find($id);
         if (!$user) {
@@ -122,6 +138,13 @@ class UserController extends Controller
             ], 422);
         }
 
+        $actor = $request->user();
+        $actorIsAdmin = strtolower((string) ($actor?->role)) === 'admin'
+            || app(SuperAdminAuth::class)->isSuperAdmin($actor);
+        if (strtolower((string) $user->role) === 'admin' && !$actorIsAdmin) {
+            return response()->json(['message' => 'Only Admin can change Administrator users.'], 403);
+        }
+
         // Update user fields if they exist in the request
         if ($request->has('name')) {
             $user->name = $request->name;
@@ -137,9 +160,6 @@ class UserController extends Controller
         }
 
         if ($request->has('role')) {
-            $actor = $request->user();
-            $actorIsAdmin = strtolower((string) ($actor?->role)) === 'admin'
-                || app(SuperAdminAuth::class)->isSuperAdmin($actor);
             if ($request->role === 'admin' && !$actorIsAdmin) {
                 return response()->json(['message' => 'Only Admin can assign the Administrator role.'], 403);
             }
@@ -184,11 +204,31 @@ class UserController extends Controller
      */
     public function destroy(string $id)
     {
+        if ($denied = $this->denyWithout('delete')) {
+            return $denied;
+        }
+
         $user = User::find($id);
         if (!$user) {
             return response()->json(['message' => 'User not found'], 404);
         }
+        $actor = request()->user();
+        $actorIsAdmin = strtolower((string) ($actor?->role)) === 'admin'
+            || app(SuperAdminAuth::class)->isSuperAdmin($actor);
+        if (strtolower((string) $user->role) === 'admin' && !$actorIsAdmin) {
+            return response()->json(['message' => 'Only Admin can delete Administrator users.'], 403);
+        }
         $user->delete();
         return response()->json(['message' => 'User deleted successfully'], 204);
+    }
+
+    private function denyWithout(string $action): ?\Illuminate\Http\JsonResponse
+    {
+        $actor = request()->user();
+        if (!$actor || !app(AclService::class)->can($actor, 'userManagement', $action)) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        return null;
     }
 }

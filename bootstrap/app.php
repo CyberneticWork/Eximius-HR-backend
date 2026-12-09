@@ -26,6 +26,7 @@ return Application::configure(basePath: dirname(__DIR__))
             \App\Http\Middleware\SecureApiResponse::class,
             \App\Http\Middleware\SecurityHeaders::class,
             \App\Http\Middleware\RequireApiAuth::class,
+            \App\Http\Middleware\EnforceSensitiveAcl::class,
         ]);
         // Do not use throttleApi() here: it uses the cache store. If CACHE_STORE=database
         // and the cache table is missing, every API route including login returns 500.

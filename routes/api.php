@@ -451,7 +451,7 @@ Route::get('/reports/daily-ot-hours', [DailyOtHoursReportController::class, 'ind
 
 // (loan routes already defined above)
 
-Route::post('/test', [ResignationController::class, 'testFunction']);
+// Removed: /test emailed an arbitrary address and returned a generated password.
 
 Route::apiResource('salary', SalaryController::class);
 Route::get('salary/{id}/audit', [SalaryController::class, 'getAuditLogs']);

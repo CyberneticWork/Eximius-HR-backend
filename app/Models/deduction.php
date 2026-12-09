@@ -23,9 +23,6 @@ class deduction extends Model
         'deduct_from',
         'startDate',
         'endDate',
-        'created_at',
-        'updated_at',
-        'deleted_at'
     ];
 
 

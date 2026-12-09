@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\company;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -19,13 +20,15 @@ class CompanyApiTest extends TestCase
             'established' => 2020,
         ]);
 
-        $response = $this->getJson('/api/companies');
+        $user = User::factory()->create(['role' => 'admin']);
+        $response = $this->withHeader('Authorization', 'Bearer '.$user->createToken('test')->plainTextToken)
+            ->getJson('/api/companies');
 
         $response->assertOk();
         $response->assertJsonFragment([
             'company_code' => 'SPM-S',
-            'company_label' => 'SPM-S - Sample Company',
-            'display_name' => 'SPM-S - Sample Company',
+            'name' => 'Sample Company',
+            'location' => 'Colombo',
         ]);
     }
 }

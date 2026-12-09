@@ -28,7 +28,7 @@ return new class extends Migration
             });
         }
 
-        if (Schema::hasTable('allowances')) {
+        if (Schema::hasTable('allowances') && Schema::getConnection()->getDriverName() === 'mysql') {
             DB::statement("ALTER TABLE allowances MODIFY COLUMN category ENUM('travel', 'bonus', 'monthly_bonus', 'performance', 'health', 'other') NULL DEFAULT 'other'");
         }
     }

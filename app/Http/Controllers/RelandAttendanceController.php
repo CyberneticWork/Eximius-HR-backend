@@ -12,7 +12,7 @@ class RelandAttendanceController extends Controller
     public function importExcel(Request $request, RelandExcelImportService $importService)
     {
         $validated = $request->validate([
-            'file' => 'required|file',
+            'file' => 'required|file|mimes:xls,xlsx,csv',
             'company_id' => 'required|exists:companies,id',
             'from_date' => 'required|date',
             'to_date' => 'nullable|date|after_or_equal:from_date',

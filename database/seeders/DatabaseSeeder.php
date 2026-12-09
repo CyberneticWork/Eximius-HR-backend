@@ -21,22 +21,28 @@ class DatabaseSeeder extends Seeder
         try {
             DB::beginTransaction();
 
-            $users = [
-                ['name' => 'Dilan Sriyantha', 'email' => 'dilan@mail.com', 'password' => bcrypt('123456'), 'role' => 'admin'],
-                ['name' => 'Admin', 'email' => 'admin@mail.com', 'password' => bcrypt('123456'), 'role' => 'admin'],
-            ];
+            $demoPassword = (string) env('DEMO_ADMIN_PASSWORD', '');
+            if ($demoPassword === '') {
+                $this->command?->warn('DEMO_ADMIN_PASSWORD is empty; demo admin users were not seeded.');
+            } else {
+                $users = [
+                    ['name' => 'Dilan Sriyantha', 'email' => 'dilan@mail.com', 'password' => bcrypt($demoPassword), 'role' => 'admin'],
+                    ['name' => 'Admin', 'email' => 'admin@mail.com', 'password' => bcrypt($demoPassword), 'role' => 'admin'],
+                ];
 
-            foreach ($users as $userData) {
-                // updateOrCreate prevents crashes if you run the seeder twice
-                User::updateOrCreate(['email' => $userData['email']], $userData);
+                foreach ($users as $userData) {
+                    // updateOrCreate prevents crashes if you run the seeder twice
+                    User::updateOrCreate(['email' => $userData['email']], $userData);
+                }
+
+                $this->command?->info('Users seeded successfully.');
             }
 
             DB::commit();
-            $this->command->info('Users seeded successfully.');
         } catch (Throwable $e) {
             DB::rollBack();
             Log::error('User Seeding Failed: ' . $e->getMessage());
-            $this->command->error('User Seeding Failed: ' . $e->getMessage());
+            $this->command?->error('User Seeding Failed: ' . $e->getMessage());
         }
 
         // 2. Seed Employment Types
