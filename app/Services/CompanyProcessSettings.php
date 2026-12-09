@@ -162,7 +162,30 @@ class CompanyProcessSettings
 
     public static function usesHilburnHr($source): bool
     {
-        return self::packEnabled($source, 'hilburn_hr');
+        if (self::packEnabled($source, 'hilburn_hr')) {
+            return true;
+        }
+
+        // Hilburn dedicated host / company binding — Sports Fund must stay off
+        // even if Cybernetic Admin has not flipped the pack flag yet.
+        $company = self::companyOf($source);
+        $frontendHost = strtolower(trim((string) ($company?->frontend_host ?? '')));
+        if ($frontendHost !== '' && str_contains($frontendHost, 'hilburn')) {
+            return true;
+        }
+
+        try {
+            if (!app()->runningInConsole()) {
+                $reqHost = strtolower((string) (request()?->getHost() ?? ''));
+                if ($reqHost !== '' && (str_contains($reqHost, 'apihilburn') || str_contains($reqHost, 'hilburn'))) {
+                    return true;
+                }
+            }
+        } catch (\Throwable) {
+            // ignore
+        }
+
+        return false;
     }
 
     public static function normalize(?string $mode): string

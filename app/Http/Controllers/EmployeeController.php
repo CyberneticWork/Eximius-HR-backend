@@ -822,9 +822,11 @@ class EmployeeController extends Controller
                 'employee_category' => $organization['employeeCategory'] ?? 'Non-Executive',
                 'monthly_bonus' => $this->numberOrZero($compensation['monthlyBonus'] ?? null),
                 'staff_fund_amount' => $this->numberOrZero($compensation['staffFundAmount'] ?? null),
-            ] + (CompanyProcessSettings::usesHilburnHr($companyId)
-                ? []
-                : ['sports_fund_percentage' => $this->numberOrNull($compensation['sportsFundPercentage'] ?? null)]));
+            ] + [
+                'sports_fund_percentage' => CompanyProcessSettings::usesHilburnHr($companyId)
+                    ? 0
+                    : $this->numberOrNull($compensation['sportsFundPercentage'] ?? null),
+            ]);
 
             // Add default roster
             // $employee->rosters()->create([
@@ -1682,9 +1684,11 @@ class EmployeeController extends Controller
                     'employee_category' => $organization['employeeCategory'] ?? 'Non-Executive',
                     'monthly_bonus' => $this->numberOrZero($compensation['monthlyBonus'] ?? null),
                     'staff_fund_amount' => $this->numberOrZero($compensation['staffFundAmount'] ?? null),
-                ] + (CompanyProcessSettings::usesHilburnHr($educationCompanyId)
-                    ? []
-                    : ['sports_fund_percentage' => $this->numberOrNull($compensation['sportsFundPercentage'] ?? null)]));
+                ] + [
+                    'sports_fund_percentage' => CompanyProcessSettings::usesHilburnHr($educationCompanyId)
+                        ? 0
+                        : $this->numberOrNull($compensation['sportsFundPercentage'] ?? null),
+                ]);
             }
 
             DB::commit();

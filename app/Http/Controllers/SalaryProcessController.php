@@ -1685,8 +1685,14 @@ public function getEmployeesByMonthAndCompany(Request $request)
             $epfEmployerContribution = $epfEnabled ? round($epfEtfBase * 0.12, 2) : 0;
             $etfEmployerContribution = $epfEnabled ? round($epfEtfBase * 0.03, 2) : 0;
 
-            // Sports fund: percentage of total salary (basic + monthly bonus)
-            $sportsFundPct = $employeeData['sports_fund_percentage'] ?? $employeeData['default_sports_fund_percentage'] ?? 0;
+            // Sports fund: percentage of total salary (basic + monthly bonus).
+            // Hilburn HR: never deduct Sports Fund.
+            $companyIdForHilburn = (int) ($employeeData['company_id'] ?? $employeeData['company'] ?? 0);
+            $skipSportsFund = $companyIdForHilburn > 0
+                && \App\Services\CompanyProcessSettings::usesHilburnHr($companyIdForHilburn);
+            $sportsFundPct = $skipSportsFund
+                ? 0
+                : ($employeeData['sports_fund_percentage'] ?? $employeeData['default_sports_fund_percentage'] ?? 0);
             $compensationTotal = $basicSalary + $monthlyBonusTotal;
             $sportsFundDeduction = round($compensationTotal * ((float) $sportsFundPct / 100), 2);
 
