@@ -830,7 +830,7 @@ class HikvisionAttendanceService
     {
         $query->where(function ($inner) use ($column, $hrNo) {
             $inner->where($column, $hrNo);
-            if (ctype_digit($hrNo) && ltrim($hrNo, '0') !== '') {
+            if (ctype_digit($hrNo) && ltrim($hrNo, '0') !== '' && $this->digitIdHasOneOwner((int) $hrNo)) {
                 $inner->orWhere(function ($same) use ($column, $hrNo) {
                     $same->whereRaw($this->digitsOnlySql($column))
                         ->whereRaw($this->integerCast($column).' = ?', [(int) $hrNo]);
@@ -847,7 +847,7 @@ class HikvisionAttendanceService
             $numbers
         ))));
         if ($numbers === []) {
-            return collect();
+            return ['exact' => collect(), 'bare' => collect()];
         }
 
         $numeric = [];
@@ -868,37 +868,49 @@ class HikvisionAttendanceService
             }
         })->get();
 
-        $indexed = collect();
-        $byBare = [];
+        $exact = collect();
+        $groups = [];
         foreach ($employees as $employee) {
             $number = trim((string) $employee->attendance_employee_no);
-            $indexed->put($number, $employee);
+            $exact->put($number, $employee);
             if (ctype_digit($number) && ltrim($number, '0') !== '') {
-                $byBare[ltrim($number, '0')][] = $employee;
+                $groups[ltrim($number, '0')][] = $employee;
             }
         }
-        foreach ($byBare as $bare => $group) {
+        $bare = collect();
+        foreach ($groups as $key => $group) {
             if (count($group) === 1) {
-                $indexed->put($bare, $group[0]);
+                $bare->put((string) $key, $group[0]);
             }
         }
 
-        return $indexed;
+        return ['exact' => $exact, 'bare' => $bare];
     }
 
-    private function employeeForDeviceNumber($employees, string $deviceNo): ?employee
+    private function employeeForDeviceNumber(array $index, string $deviceNo): ?employee
     {
-        if ($employees->has($deviceNo)) {
-            return $employees->get($deviceNo);
+        $deviceNo = trim($deviceNo);
+        if ($index['exact']->has($deviceNo)) {
+            return $index['exact']->get($deviceNo);
         }
-        if (ctype_digit($deviceNo)) {
+        // An exact attendance number such as "6" must not also act as the padded form of "0006"
+        // when another employee, such as "06", is the same integer.
+        if (ctype_digit($deviceNo) && ltrim($deviceNo, '0') !== '') {
             $bare = ltrim($deviceNo, '0');
-            if ($bare !== '' && $employees->has($bare)) {
-                return $employees->get($bare);
+            if ($index['bare']->has($bare)) {
+                return $index['bare']->get($bare);
             }
         }
 
         return null;
+    }
+
+    private function digitIdHasOneOwner(int $value): bool
+    {
+        return employee::query()
+            ->whereRaw($this->digitsOnlySql('attendance_employee_no'))
+            ->whereRaw($this->integerCast('attendance_employee_no').' = ?', [$value])
+            ->count() === 1;
     }
 
     private function integerCast(string $column): string
