@@ -26,26 +26,50 @@ class FirebaseStorageService
         $access = $this->accessToken();
         $bucket = $this->bucket();
         $mime = $file->getMimeType() ?: 'application/octet-stream';
-        $boundary = 'hrfb' . bin2hex(random_bytes(6));
-        $meta = json_encode([
-            'name' => $destination,
-            'contentType' => $mime,
-            'metadata' => [
-                'firebaseStorageDownloadTokens' => $token,
-            ],
-        ]);
-        $body = "--{$boundary}\r\n"
-            . "Content-Type: application/json; charset=UTF-8\r\n\r\n"
-            . $meta . "\r\n"
-            . "--{$boundary}\r\n"
-            . "Content-Type: {$mime}\r\n\r\n"
-            . file_get_contents($file->getRealPath()) . "\r\n"
-            . "--{$boundary}--";
+        $path = $file->getRealPath();
+        if (!$path || !is_readable($path)) {
+            throw new \RuntimeException('Uploaded file could not be read on the server.');
+        }
 
+        // Prefer resumable/simple media upload (avoids loading huge multipart buffers).
         $response = $this->http()
+            ->timeout(120)
             ->withToken($access)
-            ->withBody($body, "multipart/related; boundary={$boundary}")
-            ->post("https://storage.googleapis.com/upload/storage/v1/b/{$bucket}/o?uploadType=multipart");
+            ->withHeaders([
+                'Content-Type' => $mime,
+                'x-goog-meta-firebaseStorageDownloadTokens' => $token,
+            ])
+            ->withBody(file_get_contents($path), $mime)
+            ->post(
+                'https://storage.googleapis.com/upload/storage/v1/b/'
+                . rawurlencode($bucket)
+                . '/o?uploadType=media&name=' . rawurlencode($destination)
+            );
+
+        if (!$response->successful()) {
+            // Fallback to legacy multipart/related metadata upload.
+            $boundary = 'hrfb' . bin2hex(random_bytes(6));
+            $meta = json_encode([
+                'name' => $destination,
+                'contentType' => $mime,
+                'metadata' => [
+                    'firebaseStorageDownloadTokens' => $token,
+                ],
+            ]);
+            $body = "--{$boundary}\r\n"
+                . "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                . $meta . "\r\n"
+                . "--{$boundary}\r\n"
+                . "Content-Type: {$mime}\r\n\r\n"
+                . file_get_contents($path) . "\r\n"
+                . "--{$boundary}--";
+
+            $response = $this->http()
+                ->timeout(120)
+                ->withToken($access)
+                ->withBody($body, "multipart/related; boundary={$boundary}")
+                ->post("https://storage.googleapis.com/upload/storage/v1/b/{$bucket}/o?uploadType=multipart");
+        }
 
         if (!$response->successful()) {
             throw new \RuntimeException('Firebase upload failed: ' . $response->body());
