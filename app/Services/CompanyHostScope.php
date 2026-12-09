@@ -93,6 +93,9 @@ class CompanyHostScope
             || str_contains($host, 'apibdchr')
             || str_contains($host, 'hilburn')
             || str_contains($host, 'apihilburn')
+            || str_contains($host, 'exihr')
+            || str_contains($host, 'apiexihr')
+            || str_contains($host, 'eximius')
             || str_contains($host, 'jcfood')
             || str_contains($host, 'apijcfood')
             || str_contains($host, 'jayseafood');

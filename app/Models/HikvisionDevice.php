@@ -172,6 +172,18 @@ class HikvisionDevice extends Model
             $host = 'apihilburn.insourceit.cc';
         }
 
+        // Eximius / ExiHR cutover (older Eximius deploys used Urban cyberneticde hosts).
+        if (in_array($host, [
+            'apiexihr.cyberneticde.site',
+            'exihr.cyberneticde.site',
+            'eximius.cyberneticde.site',
+            'apiurbanhr.cyberneticde.site',
+            'urbanhr.cyberneticde.site',
+        ], true)) {
+            $origin = 'https://apiexihr.insourceit.cc';
+            $host = 'apiexihr.insourceit.cc';
+        }
+
         // cyberneticde.site and insourceit.cc both front Laravel through /index.php
         if ($host !== '' && (
             str_ends_with($host, 'cyberneticde.site')

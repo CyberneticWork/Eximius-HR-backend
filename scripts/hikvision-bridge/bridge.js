@@ -101,15 +101,17 @@ const DEVICE_PASSWORD = cleanSecret(
   pickParsed(parsedEnv, 'DEVICE_PASSWORD', 'PASSWORD') || process.env.DEVICE_PASSWORD,
 );
 const HILBURN_API_ORIGIN = 'https://apihilburn.insourceit.cc';
+const EXIHR_API_ORIGIN = 'https://apiexihr.insourceit.cc';
 
-/** Force retired Hilburn cyberneticde hosts onto the live API (env files may still be old). */
+/** Force retired Hilburn / Eximius (incl. old Urban) cyberneticde hosts onto live APIs. */
 function rewriteRetiredHilburnHost(urlStr) {
   const raw = String(urlStr || '');
   if (!raw) return raw;
-  return raw.replace(
-    /https?:\/\/(api)?hilburn\.cyberneticde\.site/gi,
-    HILBURN_API_ORIGIN,
-  );
+  return raw
+    .replace(/https?:\/\/(api)?hilburn\.cyberneticde\.site/gi, HILBURN_API_ORIGIN)
+    .replace(/https?:\/\/(api)?(exihr|eximius)\.cyberneticde\.site/gi, EXIHR_API_ORIGIN)
+    // Eximius previously pointed fingerprint bridges at Urban hosts.
+    .replace(/https?:\/\/(api)?urbanhr\.cyberneticde\.site/gi, EXIHR_API_ORIGIN);
 }
 
 let CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(
@@ -149,8 +151,6 @@ const HR_APIS = {
   'apispmhr.cyberneticde.site': 'https://apispmhr.cyberneticde.site',
   'jcfood.cyberneticde.site': 'https://apijcfood.cyberneticde.site',
   'apijcfood.cyberneticde.site': 'https://apijcfood.cyberneticde.site',
-  'urbanhr.cyberneticde.site': 'https://apiurbanhr.cyberneticde.site',
-  'apiurbanhr.cyberneticde.site': 'https://apiurbanhr.cyberneticde.site',
   'sunfohr.cyberneticde.site': 'https://apisunfohr.cyberneticde.site',
   'apisunfohr.cyberneticde.site': 'https://apisunfohr.cyberneticde.site',
   'bdchrnew.cyberneticde.site': 'https://apibdchrnew.cyberneticde.site',
@@ -160,10 +160,15 @@ const HR_APIS = {
   'apihilburn.cyberneticde.site': HILBURN_API_ORIGIN,
   'hilburn.insourceit.cc': HILBURN_API_ORIGIN,
   'apihilburn.insourceit.cc': HILBURN_API_ORIGIN,
-  // Eximius / ExiHR
-  'exihr.insourceit.cc': 'https://apiexihr.insourceit.cc',
-  'apiexihr.insourceit.cc': 'https://apiexihr.insourceit.cc',
-  'eximius.insourceit.cc': 'https://apiexihr.insourceit.cc',
+  // Eximius / ExiHR — old Urban hosts remapped to apiexihr.
+  'exihr.cyberneticde.site': EXIHR_API_ORIGIN,
+  'apiexihr.cyberneticde.site': EXIHR_API_ORIGIN,
+  'eximius.cyberneticde.site': EXIHR_API_ORIGIN,
+  'exihr.insourceit.cc': EXIHR_API_ORIGIN,
+  'apiexihr.insourceit.cc': EXIHR_API_ORIGIN,
+  'eximius.insourceit.cc': EXIHR_API_ORIGIN,
+  'urbanhr.cyberneticde.site': EXIHR_API_ORIGIN,
+  'apiurbanhr.cyberneticde.site': EXIHR_API_ORIGIN,
 };
 
 function localIpv4s() {
@@ -1053,6 +1058,13 @@ async function main() {
       '[bridge] Still saw apihilburn.cyberneticde.site — forcing https://apihilburn.insourceit.cc',
     );
     CLOUD_BASE_URL = rewriteRetiredHilburnHost(CLOUD_BASE_URL || HILBURN_API_ORIGIN);
+    CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(CLOUD_PUNCHES_URL);
+  }
+  if (/(api)?(urbanhr|exihr|eximius)\.cyberneticde\.site/i.test(`${CLOUD_BASE_URL} ${CLOUD_PUNCHES_URL}`)) {
+    console.warn(
+      '[bridge] Still saw Urban/Eximius cyberneticde host — forcing https://apiexihr.insourceit.cc',
+    );
+    CLOUD_BASE_URL = rewriteRetiredHilburnHost(CLOUD_BASE_URL || EXIHR_API_ORIGIN);
     CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(CLOUD_PUNCHES_URL);
   }
   await refreshCloudPunchesUrl();

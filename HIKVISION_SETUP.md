@@ -54,6 +54,12 @@ When an employee scans a finger, the device POSTs to HR and a time card is creat
 ### Production notes
 
 - Set `APP_URL` in `.env` to the URL the **device can reach** (not `127.0.0.1` if the device is on another machine).
+- **Eximius / ExiHR live API:** `https://apiexihr.insourceit.cc` (Laravel via `/index.php`). Office bridge `.env` should use:
+  ```env
+  CLOUD_BASE_URL=https://apiexihr.insourceit.cc
+  CLOUD_PUNCHES_URL=https://apiexihr.insourceit.cc/index.php?__lr=/api/hikvision/punches/YOUR_TOKEN
+  ```
+  Old `apiurbanhr.cyberneticde.site` / `apiexihr.cyberneticde.site` hosts are rewritten automatically to `apiexihr.insourceit.cc` in `bridge.js`.
 - Optional: set `HIKVISION_WEBHOOK_SECRET` in `.env` and configure the same header on the device if supported.
 
 ## Step 3 — Polling mode (scheduled sync)
