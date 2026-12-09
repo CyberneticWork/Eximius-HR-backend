@@ -5,13 +5,40 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\deduction; // Assuming you have a Deduction model
 use App\Services\SalaryAdvanceService;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\DeductionTemplateExport;
 use App\Imports\DeductionImport;
+use Throwable;
 
 class DeductionController extends Controller
 {
+    private function hasDeductFromColumn(): bool
+    {
+        return Schema::hasColumn('deductions', 'deduct_from');
+    }
+
+    /** Strip / set deduct_from only when the live DB has that column (pre-migrate safe). */
+    private function applyDeductFrom(array $data, ?string $codeFallback = null): array
+    {
+        if (!$this->hasDeductFromColumn()) {
+            unset($data['deduct_from']);
+
+            return $data;
+        }
+
+        $isAdvance = SalaryAdvanceService::isNamedAdvanceDeduction($data['deduction_name'] ?? '')
+            || SalaryAdvanceService::isNamedAdvanceDeduction($data['deduction_code'] ?? $codeFallback);
+
+        $data['deduct_from'] = $isAdvance
+            ? SalaryAdvanceService::normalizeDeductFrom($data['deduct_from'] ?? null)
+            : null;
+
+        return $data;
+    }
+
     public function index()
     {
         $deductions = deduction::with('department', 'company')->get();
@@ -20,28 +47,49 @@ class DeductionController extends Controller
 
     public function store(Request $request)
     {
-        //validate the request data
-        $data = $request->validate([
+        $rules = [
             'department_id' => 'nullable|exists:departments,id',
             'company_id' => 'required|exists:companies,id',
-            'deduction_code' => 'required|string|max:255|unique:deductions,deduction_code',
+            'deduction_code' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('deductions', 'deduction_code')->whereNull('deleted_at'),
+            ],
             'deduction_name' => 'required|string|max:255',
             'description' => 'nullable|string',
             'amount' => 'required|numeric|min:0',
             'status' => 'required|in:active,inactive',
             'category' => 'nullable|string|max:255',
-            'deduct_from' => 'nullable|in:basic,bonus',
-        ]);
+        ];
+        if ($this->hasDeductFromColumn()) {
+            $rules['deduct_from'] = 'nullable|in:basic,bonus';
+        }
+
+        $data = $request->validate($rules);
 
         // Fixed/variable is chosen at assignment time — clear legacy master date fields
         $data['startDate'] = null;
         $data['endDate'] = null;
-        $data['deduct_from'] = SalaryAdvanceService::isNamedAdvanceDeduction($data['deduction_name'] ?? '')
-            || SalaryAdvanceService::isNamedAdvanceDeduction($data['deduction_code'] ?? '')
-            ? SalaryAdvanceService::normalizeDeductFrom($data['deduct_from'] ?? null)
-            : null;
+        $data = $this->applyDeductFrom($data);
 
-        $deduction = deduction::create($data);
+        try {
+            $deduction = deduction::create($data);
+        } catch (Throwable $e) {
+            $msg = $e->getMessage();
+            if (stripos($msg, 'deduct_from') !== false) {
+                unset($data['deduct_from']);
+                $deduction = deduction::create($data);
+            } else {
+                return response()->json([
+                    'message' => 'Could not save deduction. ' . (stripos($msg, 'Duplicate') !== false
+                        ? 'This deduction code already exists (including deleted records).'
+                        : 'Please try again or contact support.'),
+                    'error' => config('app.debug') ? $msg : null,
+                ], 422);
+            }
+        }
+
         return response()->json($deduction, 201);
     }
 
@@ -56,7 +104,12 @@ class DeductionController extends Controller
 
     public function update(Request $request, $id)
     {
-        $validator = Validator::make($request->all(), [
+        $deduction = deduction::find($id);
+        if (!$deduction) {
+            return response()->json(['message' => 'Deduction not found'], 404);
+        }
+
+        $rules = [
             'department_id' => 'nullable|exists:departments,id',
             'company_id' => 'required|exists:companies,id',
             'deduction_name' => 'required|string|max:255',
@@ -64,8 +117,12 @@ class DeductionController extends Controller
             'amount' => 'required|numeric|min:0',
             'status' => 'required|in:active,inactive',
             'category' => 'nullable|string|max:255',
-            'deduct_from' => 'nullable|in:basic,bonus',
-        ]);
+        ];
+        if ($this->hasDeductFromColumn()) {
+            $rules['deduct_from'] = 'nullable|in:basic,bonus';
+        }
+
+        $validator = Validator::make($request->all(), $rules);
 
         if ($validator->fails()) {
             return response()->json([
@@ -74,21 +131,27 @@ class DeductionController extends Controller
             ], 422);
         }
 
-        $deduction = deduction::find($id);
-        if (!$deduction) {
-            return response()->json(['message' => 'Deduction not found'], 404);
-        }
-
         $data = $validator->validated();
         $data['startDate'] = null;
         $data['endDate'] = null;
-        $data['deduct_from'] = SalaryAdvanceService::isNamedAdvanceDeduction($data['deduction_name'] ?? '')
-            || SalaryAdvanceService::isNamedAdvanceDeduction($deduction->deduction_code ?? '')
-            ? SalaryAdvanceService::normalizeDeductFrom($data['deduct_from'] ?? $deduction->deduct_from ?? null)
-            : null;
+        $data = $this->applyDeductFrom($data, $deduction->deduction_code ?? null);
 
-        $deduction->update($data);
-        return response()->json($deduction);
+        try {
+            $deduction->update($data);
+        } catch (Throwable $e) {
+            $msg = $e->getMessage();
+            if (stripos($msg, 'deduct_from') !== false) {
+                unset($data['deduct_from']);
+                $deduction->update($data);
+            } else {
+                return response()->json([
+                    'message' => 'Could not update deduction.',
+                    'error' => config('app.debug') ? $msg : null,
+                ], 422);
+            }
+        }
+
+        return response()->json($deduction->fresh(['department', 'company']));
     }
 
     public function destroy($id)
