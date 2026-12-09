@@ -25,6 +25,22 @@ The bridge uses **HTTP Digest** (same as Solar). Password must match the termina
 
 A global `HIKVISION_WEBHOOK_SECRET` is optional. The Punches URL token is enough. If you set a secret on the HR server, put the same value in the office `.env` as `HIKVISION_SECRET`.
 
+## Hilburn API host
+
+Hilburn cloud is **`https://apihilburn.insourceit.cc`** (not `*.cyberneticde.site`).
+
+If CMD still shows `apihilburn.cyberneticde.site` / `ENOTFOUND`:
+
+1. Copy the latest `bridge.js` into `C:\hikvision-bridge\` and restart (`npm start`).
+2. Or edit `C:\hikvision-bridge\hikvision-bridge.env` and replace both URLs:
+
+```
+CLOUD_PUNCHES_URL=https://apihilburn.insourceit.cc/index.php?__lr=/api/hikvision/punches/YOUR_TOKEN
+CLOUD_BASE_URL=https://apihilburn.insourceit.cc
+```
+
+Keep the same token from your old Punches URL. New downloads from **Agent config** already use the insourceit host.
+
 ## `LOGIN FAILED` / HTTP 401 `userCheck`
 
 The PC reached the terminal; Digest login was rejected.

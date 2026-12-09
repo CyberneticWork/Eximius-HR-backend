@@ -100,14 +100,32 @@ const DEVICE_USER = cleanSecret(pickParsed(parsedEnv, 'DEVICE_USER', 'USER') || 
 const DEVICE_PASSWORD = cleanSecret(
   pickParsed(parsedEnv, 'DEVICE_PASSWORD', 'PASSWORD') || process.env.DEVICE_PASSWORD,
 );
-let CLOUD_PUNCHES_URL = cleanSecret(
-  pickParsed(parsedEnv, 'CLOUD_PUNCHES_URL') ||
-    process.env.CLOUD_PUNCHES_URL ||
-    Object.values(parsedEnv).find((v) => /\/hikvision\/punches\//i.test(String(v))) ||
-    '',
+const HILBURN_API_ORIGIN = 'https://apihilburn.insourceit.cc';
+
+/** Force retired Hilburn cyberneticde hosts onto the live API (env files may still be old). */
+function rewriteRetiredHilburnHost(urlStr) {
+  const raw = String(urlStr || '');
+  if (!raw) return raw;
+  return raw.replace(
+    /https?:\/\/(api)?hilburn\.cyberneticde\.site/gi,
+    HILBURN_API_ORIGIN,
+  );
+}
+
+let CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(
+  cleanSecret(
+    pickParsed(parsedEnv, 'CLOUD_PUNCHES_URL') ||
+      process.env.CLOUD_PUNCHES_URL ||
+      Object.values(parsedEnv).find((v) => /\/hikvision\/punches\//i.test(String(v))) ||
+      '',
+  ),
 );
-const CLOUD_BASE_URL = cleanSecret(
-  pickParsed(parsedEnv, 'CLOUD_BASE_URL', 'PUBLIC_API_URL') || process.env.CLOUD_BASE_URL || process.env.PUBLIC_API_URL,
+let CLOUD_BASE_URL = rewriteRetiredHilburnHost(
+  cleanSecret(
+    pickParsed(parsedEnv, 'CLOUD_BASE_URL', 'PUBLIC_API_URL') ||
+      process.env.CLOUD_BASE_URL ||
+      process.env.PUBLIC_API_URL,
+  ),
 )
   .replace(/\/+$/, '')
   .replace(/(?:\/api\/hr)+$/i, '')
@@ -138,10 +156,10 @@ const HR_APIS = {
   'bdchrnew.cyberneticde.site': 'https://apibdchrnew.cyberneticde.site',
   'apibdchrnew.cyberneticde.site': 'https://apibdchrnew.cyberneticde.site',
   // Hilburn moved off cyberneticde.site — always prefer the insourceit API.
-  'hilburn.cyberneticde.site': 'https://apihilburn.insourceit.cc',
-  'apihilburn.cyberneticde.site': 'https://apihilburn.insourceit.cc',
-  'hilburn.insourceit.cc': 'https://apihilburn.insourceit.cc',
-  'apihilburn.insourceit.cc': 'https://apihilburn.insourceit.cc',
+  'hilburn.cyberneticde.site': HILBURN_API_ORIGIN,
+  'apihilburn.cyberneticde.site': HILBURN_API_ORIGIN,
+  'hilburn.insourceit.cc': HILBURN_API_ORIGIN,
+  'apihilburn.insourceit.cc': HILBURN_API_ORIGIN,
 };
 
 function localIpv4s() {
@@ -196,7 +214,7 @@ function isCyberneticHost(urlStr) {
 }
 
 function apiOrigin(urlStr) {
-  let s = String(urlStr || '').trim().replace(/\/+$/, '');
+  let s = rewriteRetiredHilburnHost(String(urlStr || '').trim()).replace(/\/+$/, '');
   s = s.replace(/(?:\/api\/hr)+$/i, '').replace(/\/api$/i, '');
   try {
     const u = new URL(s.includes('://') ? s : `https://${s}`);
@@ -247,13 +265,21 @@ async function refreshCloudPunchesUrl() {
   if (!token) return CLOUD_PUNCHES_URL;
   const probeBase = apiOrigin(CLOUD_BASE_URL) || apiOrigin(CLOUD_PUNCHES_URL);
   if (!probeBase) return CLOUD_PUNCHES_URL;
-  const bases = [probeBase, `${probeBase}/index.php`].filter((v, i, a) => a.indexOf(v) === i);
+  const bases = [probeBase, `${probeBase}/index.php`]
+    .map((v) => rewriteRetiredHilburnHost(v))
+    .filter((v, i, a) => a.indexOf(v) === i);
   for (const probe of bases) {
     try {
       const res = await rawRequest(`${probe}/api/hikvision/cloud-base`, { method: 'GET' });
-      const live = apiOrigin(res.json?.public_api_url || res.json?.publicApiUrl || res.json?.data?.public_api_url);
+      const live = apiOrigin(
+        rewriteRetiredHilburnHost(
+          res.json?.public_api_url || res.json?.publicApiUrl || res.json?.data?.public_api_url,
+        ),
+      );
       if (live) {
-        CLOUD_PUNCHES_URL = canonicalPunchesUrl(usesIndexPhp(probe) ? `${live}/index.php` : live, CLOUD_PUNCHES_URL);
+        CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(
+          canonicalPunchesUrl(usesIndexPhp(probe) ? `${live}/index.php` : live, CLOUD_PUNCHES_URL),
+        );
         return CLOUD_PUNCHES_URL;
       }
     } catch (e) {
@@ -261,7 +287,9 @@ async function refreshCloudPunchesUrl() {
     }
   }
   if (CLOUD_BASE_URL) {
-    CLOUD_PUNCHES_URL = canonicalPunchesUrl(CLOUD_BASE_URL, CLOUD_PUNCHES_URL);
+    CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(
+      canonicalPunchesUrl(CLOUD_BASE_URL, CLOUD_PUNCHES_URL),
+    );
   }
   return CLOUD_PUNCHES_URL;
 }
@@ -1005,12 +1033,25 @@ function acquireLock() {
 
 async function main() {
   // Remap retired Hilburn cyberneticde hosts even before cloud-base refresh.
+  CLOUD_BASE_URL = rewriteRetiredHilburnHost(CLOUD_BASE_URL)
+    .replace(/\/+$/, '')
+    .replace(/(?:\/api\/hr)+$/i, '')
+    .replace(/\/api$/i, '');
+  CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(CLOUD_PUNCHES_URL);
   if (CLOUD_BASE_URL) {
     CLOUD_PUNCHES_URL = canonicalPunchesUrl(CLOUD_BASE_URL, CLOUD_PUNCHES_URL);
   } else if (CLOUD_PUNCHES_URL) {
     CLOUD_PUNCHES_URL = canonicalPunchesUrl(CLOUD_PUNCHES_URL, CLOUD_PUNCHES_URL);
   }
+  if (/apihilburn\.cyberneticde\.site/i.test(`${CLOUD_BASE_URL} ${CLOUD_PUNCHES_URL}`)) {
+    console.warn(
+      '[bridge] Still saw apihilburn.cyberneticde.site — forcing https://apihilburn.insourceit.cc',
+    );
+    CLOUD_BASE_URL = rewriteRetiredHilburnHost(CLOUD_BASE_URL || HILBURN_API_ORIGIN);
+    CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(CLOUD_PUNCHES_URL);
+  }
   await refreshCloudPunchesUrl();
+  CLOUD_PUNCHES_URL = rewriteRetiredHilburnHost(CLOUD_PUNCHES_URL);
   console.log('[bridge] Sohan HR Hikvision bridge started');
   console.log(
     `[bridge] Device ${DEVICE_IP}:${DEVICE_PORT} user=${DEVICE_USER} passwordChars=${DEVICE_PASSWORD.length} → ${CLOUD_PUNCHES_URL}`,
