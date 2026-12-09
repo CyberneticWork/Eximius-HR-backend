@@ -2,7 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Models\company;
 use App\Models\User;
+use App\Models\UserAclPermission;
+use App\Services\CyberneticAdminAuth;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Laravel\Sanctum\Sanctum;
@@ -124,5 +127,57 @@ class SensitiveAuthorizationTest extends TestCase
         ])->options('/api/public/branding');
 
         $allowed->assertHeader('Access-Control-Allow-Origin', 'https://exihr.insourceit.cc');
+    }
+
+    public function test_signed_in_user_can_change_own_password_without_employee_master(): void
+    {
+        $employee = User::factory()->create(['role' => 'employee']);
+
+        $this->as($employee)->postJson('/api/employees/change-password', [])
+            ->assertStatus(422);
+    }
+
+    public function test_salary_edit_follows_edit_permission_not_add(): void
+    {
+        $clerk = User::factory()->create(['role' => 'user', 'acl_customized' => true]);
+        UserAclPermission::query()->create([
+            'user_id' => $clerk->id,
+            'module_key' => 'SalaryProcessPage',
+            'can_view' => true,
+            'can_add' => false,
+            'can_edit' => true,
+            'can_delete' => false,
+            'can_approve' => false,
+        ]);
+
+        $this->as($clerk)->postJson('/api/salary', [])->assertForbidden();
+        $this->assertNotSame(403, $this->as($clerk)->putJson('/api/salary/1', [])->status());
+    }
+
+    public function test_employee_cannot_list_company_employees(): void
+    {
+        $company = company::create([
+            'company_code' => 'CTL',
+            'name' => 'Control Plane',
+            'location' => 'Colombo',
+        ]);
+        $employee = User::factory()->create(['role' => 'employee']);
+
+        $this->as($employee)->getJson('/api/apiData/companies/'.$company->id.'/employees')->assertForbidden();
+    }
+
+    public function test_cybernetic_admin_can_list_company_employees_without_a_user_account(): void
+    {
+        $company = company::create([
+            'company_code' => 'CTL2',
+            'name' => 'Control Plane Two',
+            'location' => 'Colombo',
+        ]);
+
+        $this->mock(CyberneticAdminAuth::class, function ($mock) {
+            $mock->shouldReceive('checkRequest')->andReturn(true);
+        });
+
+        $this->getJson('/api/apiData/companies/'.$company->id.'/employees')->assertOk();
     }
 }

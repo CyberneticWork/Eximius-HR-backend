@@ -34,12 +34,17 @@ return [
 
             // Payroll reads vs payroll processing.
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/salary/update/status'], 'module' => 'SalaryProcessPage', 'action' => 'edit'],
-            ['methods' => ['POST', 'PUT', 'PATCH', 'DELETE'], 'patterns' => [
+            ['methods' => ['POST'], 'patterns' => [
                 'api/salary', 'api/salary/*',
                 'api/salary-process', 'api/salary-process/*',
                 'api/salaryCal', 'api/salaryCal/*',
                 'api/reports/save-coinage',
             ], 'module' => 'SalaryProcessPage', 'action' => 'add'],
+            ['methods' => ['PUT', 'PATCH', 'DELETE'], 'patterns' => [
+                'api/salary', 'api/salary/*',
+                'api/salary-process', 'api/salary-process/*',
+                'api/salaryCal', 'api/salaryCal/*',
+            ], 'module' => 'SalaryProcessPage', 'action' => 'edit'],
             ['methods' => ['GET', 'HEAD'], 'patterns' => [
                 'api/salary-process', 'api/salary-process/*',
                 'api/salaryCal', 'api/salaryCal/*',
@@ -94,7 +99,8 @@ return [
                 'api/apiData/departments/*/employees',
                 'api/apiData/subDepartments/*/employees',
             ], 'module' => 'employeeMaster', 'action' => 'view'],
-            ['methods' => ['POST'], 'patterns' => ['api/employees/change-password', 'api/employes/post/update'], 'module' => 'employeeMaster', 'action' => 'edit'],
+            ['methods' => ['POST'], 'patterns' => ['api/employees/change-password'], 'module' => 'changePassword', 'action' => 'view'],
+            ['methods' => ['POST'], 'patterns' => ['api/employes/post/update'], 'module' => 'employeeMaster', 'action' => 'edit'],
             ['methods' => ['POST'], 'patterns' => [
                 'api/employees', 'api/employees/*',
             ], 'module' => 'employeeMaster', 'action' => 'add'],

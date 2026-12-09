@@ -35,14 +35,14 @@ class DatabaseSeeder extends Seeder
                     User::updateOrCreate(['email' => $userData['email']], $userData);
                 }
 
-                $this->command->info('Users seeded successfully.');
+                $this->command?->info('Users seeded successfully.');
             }
 
             DB::commit();
         } catch (Throwable $e) {
             DB::rollBack();
             Log::error('User Seeding Failed: ' . $e->getMessage());
-            $this->command->error('User Seeding Failed: ' . $e->getMessage());
+            $this->command?->error('User Seeding Failed: ' . $e->getMessage());
         }
 
         // 2. Seed Employment Types

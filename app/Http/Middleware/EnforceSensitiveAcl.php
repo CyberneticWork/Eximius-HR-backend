@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\User;
 use App\Services\AclService;
+use App\Services\CyberneticAdminAuth;
 use App\Services\SuperAdminAuth;
 use Closure;
 use Illuminate\Http\Request;
@@ -33,6 +34,13 @@ class EnforceSensitiveAcl
 
         $user = $request->user();
         if (!$user instanceof User) {
+            // Cybernetic Admin is not a users-table account. RequireApiAuth already
+            // accepts its token on the control-plane routes, including company
+            // and department employee lists.
+            if ($this->cyberneticControlPlane($request)) {
+                return $next($request);
+            }
+
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
@@ -78,6 +86,20 @@ class EnforceSensitiveAcl
         }
 
         return false;
+    }
+
+    private function cyberneticControlPlane(Request $request): bool
+    {
+        if (!app(CyberneticAdminAuth::class)->checkRequest($request)) {
+            return false;
+        }
+
+        $path = preg_replace('#^index\.php/#', '', trim($request->path(), '/')) ?? '';
+
+        return $path === 'api/apiData/companies'
+            || str_starts_with($path, 'api/apiData/companies/')
+            || $path === 'api/apiData/departments'
+            || str_starts_with($path, 'api/apiData/departments/');
     }
 
     private function match(Request $request): ?array
