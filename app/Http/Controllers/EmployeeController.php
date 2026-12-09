@@ -366,7 +366,8 @@ class EmployeeController extends Controller
             'address' => 'required|json',
             'compensation' => 'required|json',
             'organization' => 'required|json',
-            'documents.*' => 'nullable|file|max:5120'
+            'documents.*' => 'nullable|file|mimes:pdf,jpg,jpeg,png,webp,doc,docx,xls,xlsx|max:5120',
+            'profile_picture_url' => ['nullable', 'string', 'max:2048', 'regex:/^https:\/\/\S+$/i'],
         ]);
 
         // Decode JSON data
@@ -1244,7 +1245,8 @@ class EmployeeController extends Controller
             'address' => 'required|json',
             'compensation' => 'required|json',
             'organization' => 'required|json',
-            'documents.*' => 'nullable|file|max:5120'
+            'documents.*' => 'nullable|file|mimes:pdf,jpg,jpeg,png,webp,doc,docx,xls,xlsx|max:5120',
+            'profile_picture_url' => ['nullable', 'string', 'max:2048', 'regex:/^https:\/\/\S+$/i'],
         ]);
 
         // Decode JSON data

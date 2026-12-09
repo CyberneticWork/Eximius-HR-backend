@@ -35,7 +35,7 @@ class LeaveCalenderController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        $leaveCalendar = leaveCalendar::create($request->all());
+        $leaveCalendar = leaveCalendar::create($validator->validated());
         return response()->json($leaveCalendar, 201);
     }
 
@@ -75,7 +75,7 @@ class LeaveCalenderController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        $leaveCalendar->update($request->all());
+        $leaveCalendar->update($validator->validated());
         return response()->json($leaveCalendar);
     }
 

@@ -15,9 +15,6 @@ class leaveCalendar extends Model
         'reason',
         'start_date',
         'end_date',
-        'created_at',
-        'updated_at',
-        'deleted_at'
     ];
 
     public function department()

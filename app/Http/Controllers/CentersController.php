@@ -32,7 +32,7 @@ class CentersController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        $centers = centers::create($request->all());
+        $centers = centers::create($validator->validated());
         return response()->json($centers, 201);
     }
 
@@ -62,7 +62,7 @@ class CentersController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        $center->update($request->all());
+        $center->update($validator->validated());
         return response()->json($center);
     }
 
